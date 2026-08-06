@@ -138,6 +138,21 @@ fn process_log_line(
             let sanitised = String::from_utf8_lossy(&sanitised_bytes);
             format!("{}{}{}", prefix, sanitised, suffix)
         }
+        // Sidekiq's logger emits double commas on some versions
+        // (`"args":[…],,"queue":…`) — exactly the lines whose `args` most
+        // needs scrubbing. Retry once with the separator collapsed; the
+        // repaired form is emitted (a formatting change on an already
+        // malformed line, in exchange for the field rules applying).
+        Err(_) if json_span.contains(",,") => {
+            let repaired = json_span.replace(",,", ",");
+            match json_proc.process(repaired.as_bytes(), &compact_profile, store) {
+                Ok(sanitised_bytes) => {
+                    let sanitised = String::from_utf8_lossy(&sanitised_bytes);
+                    format!("{}{}{}", prefix, sanitised, suffix)
+                }
+                Err(_) => line.to_string(),
+            }
+        }
         // If JSON parsing fails (e.g. the `{` is part of a template string),
         // emit the line unchanged. The streaming scanner pass handles the rest.
         Err(_) => line.to_string(),

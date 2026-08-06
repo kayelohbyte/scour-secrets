@@ -5,8 +5,10 @@
 #   - kubeSOS tarballs (cloud-native chart): helm values dumps
 #     (all_values*.yaml, user_supplied_values*.yaml, helm_manifest.yaml),
 #     kubectl describe output, and <app>_<container>.log pod logs
-# GitLabSOS bundles also carry nginx logs and etc/fstab — combine with the
-# nginx and fstab apps (--app gitlab --app nginx --app fstab) for full coverage.
+# GitLabSOS bundles also carry etc/fstab (combine with --app fstab for mount
+# credentials/server rules) and nginx access/error logs. The nginx app covers
+# nginx *config* shapes only — access-log field coverage is on the roadmap;
+# until then those logs get the default scanner pass (IPs, emails, tokens).
 
 # --- Omnibus gitlab.rb (Ruby key = 'value' DSL) ---
 # Sensitive key substrings are a superset of
@@ -271,13 +273,15 @@
 # container (kubectl logs <app>_<container>.log naming).
 # skip_invalid: log streams interleave plain-text lines with NDJSON; those
 # lines fall through to the scanner pass instead of failing the file.
-- processor: jsonl
+# processor: log (not jsonl): kubeSOS -p/-T runs prefix every line with the
+# pod name / CRI timestamp; the log processor brace-matches the embedded JSON
+# and preserves the prefix, while jsonl would skip the whole line.
+- processor: log
   extensions: [".log"]
   include:
     - "production_json.log"
     - "webservice_webservice*.log"
-  options:
-    skip_invalid: "true"
+    - "*_webservice*.log"
   fields:
     # Request params array ({"key": ..., "value": ...}) — values carry
     # user-submitted data (project paths, tokens, emails). The "key" member is
@@ -317,6 +321,37 @@
     - pattern: "meta.root_namespace"
       category: name
       label: rails_log_meta_root_namespace
+    # kubeSOS multiplexes every Rails log stream onto the webservice pod's
+    # stdout, so this stanza also carries the union of the sibling stanzas'
+    # fields (exceptions extra.*, graphql variables.*, integrations url,
+    # audit author/target/ip). Inert for a plain production_json.log.
+    - pattern: "extra.*"
+      category: auth_token
+      label: rails_log_extra
+      min_length: 8
+    - pattern: "variables.*"
+      category: auth_token
+      label: rails_log_variables
+      min_length: 8
+    - pattern: "url"
+      category: url
+      label: rails_log_url
+    - pattern: "author_name"
+      category: name
+      label: rails_log_author_name
+    - pattern: "entity_path"
+      category: name
+      label: rails_log_entity_path
+    - pattern: "target_details"
+      category: name
+      label: rails_log_target_details
+    - pattern: "ip_address"
+      category: ipv4
+      label: rails_log_ip_address
+    - pattern: "details.custom_message"
+      category: auth_token
+      label: rails_log_details_custom_message
+      min_length: 8
 
 # --- GitLab Rails API JSON log (api_json.log) ---
 # Same NDJSON shape as production_json.log, with the same params array.
@@ -574,14 +609,14 @@
 # GitLabSOS stores this log as the extensionless runit file
 # var/log/gitlab/sidekiq/current ('""' passes any name; the include list
 # gates). kubeSOS stores it as sidekiq_<container>.log.
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "sidekiq.log"
     - "sidekiq_*.log"
+    - "*_sidekiq*.log"
     - "**/sidekiq/current"
-  options:
-    skip_invalid: "true"
+    - "**/sidekiq/@*"
   fields:
     - pattern: "args"
       category: auth_token
@@ -604,15 +639,14 @@
 # GitLabSOS: var/log/gitlab/gitlab-workhorse/current (extensionless runit).
 # kubeSOS: webservice_workhorse.log (workhorse runs as a container in the
 # webservice pod).
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "gitlab-workhorse.log"
     - "workhorse.log"
-    - "*_workhorse*.log"
+    - "*workhorse*.log"
     - "**/gitlab-workhorse/current"
-  options:
-    skip_invalid: "true"
+    - "**/gitlab-workhorse/@*"
   fields:
     - pattern: "remote_addr"
       category: ipv4
@@ -630,14 +664,14 @@
 # grpc.request.glProjectPath contains the group/project path.
 # grpc.request.repoPath is a content-addressed hash path — not user data, skip.
 # GitLabSOS: var/log/gitlab/gitaly/current. kubeSOS: gitaly_gitaly.log.
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "gitaly.log"
     - "gitaly_*.log"
+    - "*_gitaly*.log"
     - "**/gitaly/current"
-  options:
-    skip_invalid: "true"
+    - "**/gitaly/@*"
   fields:
     - pattern: "grpc.request.glProjectPath"
       category: name
@@ -650,14 +684,14 @@
 # Praefect is Gitaly's routing/proxy layer for HA clusters — same gRPC
 # request-logging shape as Gitaly itself.
 # GitLabSOS: var/log/gitlab/praefect/current. kubeSOS: praefect_praefect.log.
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "praefect.log"
     - "praefect_*.log"
+    - "*_praefect*.log"
     - "**/praefect/current"
-  options:
-    skip_invalid: "true"
+    - "**/praefect/@*"
   fields:
     - pattern: "grpc.request.glProjectPath"
       category: name
@@ -673,14 +707,14 @@
 # GitLabSOS: var/log/gitlab/registry/current. kubeSOS: registry_registry.log.
 # Field names best-effort from the public distribution/distribution log
 # schema — verify against a live capture if precision here matters.
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "registry.log"
     - "registry_*.log"
+    - "*_registry*.log"
     - "**/registry/current"
-  options:
-    skip_invalid: "true"
+    - "**/registry/@*"
   fields:
     - pattern: "auth.user.name"
       category: name
@@ -699,14 +733,14 @@
 # GitLabSOS: var/log/gitlab/gitlab-kas/current. kubeSOS: kas_kas.log.
 # Field names best-effort — verify against a live capture if precision here
 # matters.
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "gitlab-kas.log"
     - "kas_*.log"
+    - "*_kas*.log"
     - "**/gitlab-kas/current"
-  options:
-    skip_invalid: "true"
+    - "**/gitlab-kas/@*"
   fields:
     - pattern: "remote_addr"
       category: ipv4
@@ -879,14 +913,13 @@
 # --- GitLab Shell log (gitlab-shell.log / gitlab_shell.log) ---
 # originalCommand leaks group/project.git from git-upload-pack / git-receive-pack calls.
 # gitlab-shell_*.log is the kubeSOS pod-log name.
-- processor: jsonl
+- processor: log
   extensions: [".log"]
   include:
     - "gitlab-shell.log"
     - "gitlab_shell.log"
     - "gitlab-shell_*.log"
-  options:
-    skip_invalid: "true"
+    - "*_gitlab-shell*.log"
   fields:
     - pattern: "username"
       category: name
@@ -1035,4 +1068,10 @@
     - pattern: "*_key*"
       category: auth_token
       label: kubectl_describe_key
+      min_length: 8
+    # Sentry DSNs embed an auth key (GITLAB_WORKHORSE_SENTRY_DSN is emitted
+    # as a literal env value in the webservice deployment).
+    - pattern: "*dsn*"
+      category: url
+      label: kubectl_describe_dsn
       min_length: 8

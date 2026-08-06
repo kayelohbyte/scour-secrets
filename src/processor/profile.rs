@@ -396,6 +396,20 @@ impl FileTypeProfile {
     /// assert!(!profile.matches_filename("events.json"));
     /// ```
     pub fn matches_filename(&self, filename: &str) -> bool {
+        if self.matches_filename_exact(filename) {
+            return true;
+        }
+        // Rotated variants carry the same content as the live file: logrotate
+        // numeric (`app.log.1`) and dateext (`app.log-20260626`) forms are
+        // matched against the unrotated name. (`.gz` rotations are already
+        // unwrapped to their inner name by the archive layer.)
+        match Self::strip_rotation_suffix_inner(filename) {
+            Some(stripped) => self.matches_filename_exact(stripped),
+            None => false,
+        }
+    }
+
+    fn matches_filename_exact(&self, filename: &str) -> bool {
         // 1. Extension must match.
         if self.extensions.is_empty() {
             return false;
@@ -437,6 +451,24 @@ impl FileTypeProfile {
     pub fn with_include(mut self, pat: impl Into<String>) -> Self {
         self.include.push(pat.into());
         self
+    }
+
+    /// Strip one log-rotation suffix: numeric (`app.log.1` → `app.log`) or
+    /// logrotate dateext (`app.log-20260626` → `app.log`). Returns `None`
+    /// when the name carries no rotation suffix.
+    fn strip_rotation_suffix_inner(filename: &str) -> Option<&str> {
+        if let Some((stem, suffix)) = filename.rsplit_once('.') {
+            if !suffix.is_empty() && suffix.len() <= 3 && suffix.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Some(stem);
+            }
+        }
+        if let Some((stem, suffix)) = filename.rsplit_once('-') {
+            if suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(stem);
+            }
+        }
+        None
     }
 
     /// Add a glob pattern to the `exclude` list.

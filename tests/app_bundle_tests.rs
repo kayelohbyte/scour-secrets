@@ -884,8 +884,8 @@ fn encrypted_handoff_writes_back_reencrypted() {
 
 /// GitLabSOS stores service logs as extensionless runit files
 /// (var/log/gitlab/<service>/current). The gitaly stanza must fire on that
-/// path shape, and non-JSON (timestamp-prefixed) lines must pass through via
-/// skip_invalid instead of failing the file.
+/// path shape; svlogd-prefixed JSON lines must be scrubbed with the prefix
+/// preserved (processor: log), and plain non-JSON lines pass through.
 #[test]
 fn gitlabsos_runit_current_log_is_scrubbed() {
     let dir = tempdir().unwrap();
@@ -898,6 +898,8 @@ fn gitlabsos_runit_current_log_is_scrubbed() {
             r#"{"grpc.request.glProjectPath":"top-group/secret-project","level":"info"}"#,
             "\n",
             "2026-07-08_12:00:00.12345 plain runit prefixed line\n",
+            r#"2026-07-08_12:00:01.99999 {"grpc.request.glProjectPath":"pfx-group/pfx-secret-project"}"#,
+            "\n",
         ),
     )
     .unwrap();
@@ -930,6 +932,14 @@ fn gitlabsos_runit_current_log_is_scrubbed() {
     assert!(
         result.contains("2026-07-08_12:00:00.12345"),
         "non-JSON prefixed line must pass through unchanged; got:\n{result}"
+    );
+    assert!(
+        !result.contains("pfx-group/pfx-secret-project"),
+        "svlogd-prefixed JSON line must be scrubbed too; got:\n{result}"
+    );
+    assert!(
+        result.contains("2026-07-08_12:00:01.99999 {"),
+        "svlogd prefix must be preserved on the scrubbed line; got:\n{result}"
     );
 }
 
@@ -1789,5 +1799,219 @@ fn archive_entry_paths_are_scrubbed() {
     assert!(
         names.iter().any(|n| n.ends_with("/sysctl_a")),
         "entry basenames must be preserved; got: {names:?}"
+    );
+}
+
+/// A `--days N` gitlabsos bundle is mostly rotated logs: numeric
+/// (production_json.log.1), gzipped (api_json.log.2.gz — inner name resolved
+/// by the archive layer), and svlogd (@<tai64n>.s). All must hit the same
+/// stanzas as their live siblings.
+#[test]
+fn rotated_logs_hit_live_stanzas() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let user1 = "rotated-user-one";
+    let user2 = "rotated-user-two";
+    let gitaly_path = "rot-group/rot-secret-project";
+
+    // Inner gz payload for api_json.log.2.gz
+    let mut gz_body = Vec::new();
+    {
+        use std::io::Write;
+        let mut enc =
+            flate2::write::GzEncoder::new(&mut gz_body, flate2::Compression::fast());
+        enc.write_all(format!(r#"{{"username":"{user2}"}}"#).as_bytes())
+            .unwrap();
+        enc.finish().unwrap();
+    }
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "var/log/gitlab/gitlab-rails/production_json.log.1",
+                format!(r#"{{"username":"{user1}"}}"#).as_bytes(),
+            ),
+            (
+                "var/log/gitlab/gitlab-rails/api_json.log.2.gz",
+                gz_body.as_slice(),
+            ),
+            (
+                "var/log/gitlab/gitaly/@4000000068a1b2c3045e9f2c.s",
+                format!(r#"{{"grpc.request.glProjectPath":"{gitaly_path}"}}"#).as_bytes(),
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // read_targz can't handle the re-compressed .gz member — decode per entry.
+    let mut result = String::new();
+    {
+        use std::io::Read;
+        let f = fs::File::open(outdir.join("bundle.sanitized.tar.gz")).unwrap();
+        let dec = flate2::read::GzDecoder::new(f);
+        let mut ar = tar::Archive::new(dec);
+        for e in ar.entries().unwrap() {
+            let mut e = e.unwrap();
+            let is_gz = e.path().unwrap().to_string_lossy().ends_with(".gz");
+            let mut bytes = Vec::new();
+            e.read_to_end(&mut bytes).unwrap();
+            if is_gz {
+                let mut inner = String::new();
+                flate2::read::GzDecoder::new(bytes.as_slice())
+                    .read_to_string(&mut inner)
+                    .unwrap();
+                result.push_str(&inner);
+            } else {
+                result.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+    }
+    for secret in [user1, user2, gitaly_path] {
+        assert!(
+            !result.contains(secret),
+            "expected {secret:?} scrubbed from rotated log; got:\n{result}"
+        );
+    }
+}
+
+/// svlogd-prefixed runit logs (gitlab-kas/current, and kubeSOS -p/-T pod
+/// logs) previously defeated the jsonl stanzas entirely; processor: log
+/// brace-matches the embedded JSON behind any prefix. Sidekiq's double-comma
+/// lines get one repair retry so args is still scrubbed.
+#[test]
+fn prefixed_and_malformed_runit_lines_are_scrubbed() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let kas_ip = "198.51.100.77";
+    let sidekiq_arg = "sidekiqargsecret12345";
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "var/log/gitlab/gitlab-kas/current",
+                format!(
+                    "2026-06-05_06:45:49.78865 {{\"level\":\"info\",\"remote_addr\":\"{kas_ip}\"}}\n"
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/sidekiq/current",
+                format!(r#"{{"class":"SomeWorker","args":["{sidekiq_arg}"],,"queue":"default"}}"#)
+                    .as_bytes(),
+            ),
+            (
+                "webservice_gitlab-workhorse.log",
+                br#"{"host":"internal-gitlab.corp.example","remote_addr":"198.51.100.88"}"#,
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    assert!(
+        !result.contains(kas_ip),
+        "remote_addr must be scrubbed behind the svlogd prefix; got:\n{result}"
+    );
+    assert!(
+        result.contains("2026-06-05_06:45:49.78865"),
+        "svlogd prefix must be preserved; got:\n{result}"
+    );
+    assert!(
+        !result.contains(sidekiq_arg),
+        "args must be scrubbed on a double-comma sidekiq line; got:\n{result}"
+    );
+    assert!(
+        !result.contains("internal-gitlab.corp.example"),
+        "workhorse host must be scrubbed under the real kubeSOS filename; got:\n{result}"
+    );
+}
+
+/// kubectl describe prints container env under UPPERCASE names; field
+/// matching is now case-insensitive so `*secret*` hits AWS_SECRET_ACCESS_KEY.
+#[test]
+fn describe_pods_uppercase_env_scrubbed() {
+    let dir = tempdir().unwrap();
+    let secret = "uppercaseenvsecret9876";
+    let input = dir.path().join("describe_pods");
+    fs::write(
+        &input,
+        format!(
+            "Name: gitlab-webservice\nEnvironment:\n  AWS_SECRET_ACCESS_KEY:  {secret}\n  GITLAB_PORT:  8080\n"
+        ),
+    )
+    .unwrap();
+    let output = dir.path().join("describe_pods-sanitized");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        !result.contains(secret),
+        "UPPERCASE env credential must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        result.contains("GITLAB_PORT:  8080"),
+        "non-credential env must survive; got:\n{result}"
     );
 }

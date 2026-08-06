@@ -477,6 +477,25 @@ pub(crate) fn build_path(prefix: &str, key: &str) -> String {
 /// | `"*['smtp_password']"` | `"gitlab_rails['smtp_password']"` (bracket notation) |
 #[must_use]
 pub(crate) fn pattern_matches(pattern: &str, key_path: &str) -> bool {
+    if pattern_matches_case_sensitive(pattern, key_path) {
+        return true;
+    }
+    // Field names differ in case across sources for the same concept
+    // (kubectl env vars are UPPERCASE: `AWS_SECRET_ACCESS_KEY` must hit a
+    // `*secret*` rule). Retry lowercased; skipped when both sides are
+    // already lowercase, so the common case pays nothing extra.
+    if pattern.bytes().any(|b| b.is_ascii_uppercase())
+        || key_path.bytes().any(|b| b.is_ascii_uppercase())
+    {
+        return pattern_matches_case_sensitive(
+            &pattern.to_ascii_lowercase(),
+            &key_path.to_ascii_lowercase(),
+        );
+    }
+    false
+}
+
+fn pattern_matches_case_sensitive(pattern: &str, key_path: &str) -> bool {
     // Fast path: `*` matches everything.
     if pattern == "*" {
         return true;
@@ -729,7 +748,35 @@ pub(crate) fn walk_tree<V: TreeNode>(
         }
         Ok(())
     })?;
-    value.for_each_seq_item(|item| walk_tree(item, prefix, profile, store, depth + 1, format_name))
+    value.for_each_seq_item(|item| {
+        // Array elements are path-transparent (mirrors the span walker in
+        // json_proc): a string/scalar element is matched against the parent
+        // path, so a rule `args` scrubs every element of `"args": […]`.
+        if item.as_str_mut().is_some() || item.is_scalar() {
+            if let Some(rule) = find_matching_rule(prefix, profile) {
+                let repr = match item.as_str_mut() {
+                    Some(s) => s.clone(),
+                    None => item.scalar_to_string(),
+                };
+                let replaced = replace_value(&repr, rule, store)?;
+                item.set_string(replaced);
+            } else {
+                let leaf_key = prefix.rsplit('.').next().unwrap_or(prefix);
+                if let Some(sig) = find_field_signal(leaf_key, &profile.field_name_signals) {
+                    let repr = match item.as_str_mut() {
+                        Some(s) => s.clone(),
+                        None => item.scalar_to_string(),
+                    };
+                    if let Some(replaced) = replace_by_signal(&repr, sig, store)? {
+                        item.set_string(replaced);
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            walk_tree(item, prefix, profile, store, depth + 1, format_name)
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
