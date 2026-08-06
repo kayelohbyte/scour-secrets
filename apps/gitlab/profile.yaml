@@ -680,9 +680,13 @@
     - pattern: "host"
       category: hostname
       label: workhorse_log_host
+    # path_entities: replace only the group/project/user segments of the
+    # route ("/grp/proj/-/mrs/7" keeps "/-/mrs/7") and query values; full
+    # URLs (scheme present) fall back to whole-value url replacement.
     - pattern: "uri"
       category: url
       label: workhorse_log_uri
+      path_entities: true
       # keep "/" health-check probes as-is
       min_length: 2
 
@@ -1030,6 +1034,7 @@
     - pattern: "path"
       category: url
       label: puma_log_path
+      path_entities: true
       min_length: 2
 
 # --- GitLab Shell log (gitlab-shell.log / gitlab_shell.log) ---
@@ -1049,9 +1054,12 @@
     - pattern: "remote_addr"
       category: ipv4
       label: shell_log_remote_addr
+    # path_entities keeps the git verb readable and scrubs the repo path
+    # segments ("git-upload-pack '<token>/<token>.git'").
     - pattern: "original_command"
       category: name
       label: shell_log_original_command
+      path_entities: true
 
 # --- OS-level captures (GitLabSOS top-level files) ---
 # gitlabsos copies bare command outputs (hostname, uname, sysctl_a, ps,

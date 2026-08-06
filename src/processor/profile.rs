@@ -222,6 +222,14 @@ pub struct FieldRule {
     /// later rules in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when_sibling: Option<Box<SiblingPredicate>>,
+
+    /// Treat the value as a GitLab route/clone path and replace only its
+    /// identity segments (group/project/user names), keeping route keywords
+    /// and query keys readable. Values containing `://` fall back to the
+    /// rule's normal whole-value category replacement. See
+    /// `processor::path_entities`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub path_entities: bool,
 }
 
 /// Sibling-field predicate for [`FieldRule::when_sibling`].
@@ -247,7 +255,15 @@ impl FieldRule {
             sub_fields: Vec::new(),
             skip: false,
             when_sibling: None,
+            path_entities: false,
         }
+    }
+
+    /// Enable GitLab path-entity extraction for this rule.
+    #[must_use]
+    pub fn with_path_entities(mut self) -> Self {
+        self.path_entities = true;
+        self
     }
 
     /// Set the minimum value length required for replacement.

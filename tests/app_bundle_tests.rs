@@ -2258,3 +2258,81 @@ fn exceptions_correlation_id_skipped_extra_scrubbed() {
         "extra.* glob must scrub the rest; got:\n{result}"
     );
 }
+
+/// Path-entity extraction end-to-end: workhorse URIs keep their route while
+/// group/project segments are scrubbed and propagate bundle-wide;
+/// gitlab-shell commands keep the git verb.
+#[test]
+fn path_entities_scrub_route_identity() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "var/log/gitlab/gitlab-workhorse/current",
+                br#"{"uri":"/top-grp/secret-proj/-/merge_requests/7?private_token=tok12345678","method":"GET"}"#,
+            ),
+            (
+                "gitlab-shell.log",
+                br#"{"original_command":"git-upload-pack 'top-grp/secret-proj.git'","level":"info"}"#,
+            ),
+            (
+                "syslog",
+                b"deploy of top-grp finished\n",
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    assert!(
+        !result.contains("top-grp"),
+        "group segment must be scrubbed everywhere (incl. syslog via phase-2); got:\n{result}"
+    );
+    assert!(
+        !result.contains("secret-proj"),
+        "project segment must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        !result.contains("tok12345678"),
+        "query token must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        result.contains("/-/merge_requests/7"),
+        "route must stay readable; got:\n{result}"
+    );
+    assert!(
+        result.contains("git-upload-pack '"),
+        "git verb must stay readable; got:\n{result}"
+    );
+    assert!(
+        result.contains(".git'"),
+        ".git suffix must stay; got:\n{result}"
+    );
+    assert!(
+        result.contains("deploy of "),
+        "syslog line structure must survive; got:\n{result}"
+    );
+}

@@ -50,6 +50,7 @@ pub mod jsonl_proc;
 pub mod key_value;
 pub(crate) mod limits;
 pub mod log_line;
+pub(crate) mod path_entities;
 pub mod profile;
 pub mod registry;
 pub mod toml_proc;
@@ -258,6 +259,15 @@ pub(crate) fn edit_token_with_siblings(
         if rule.skip {
             return Ok(None);
         }
+        if rule.path_entities && !value.contains("://") {
+            let transformed = path_entities::scrub_gitlab_path_entities(value, store)?;
+            if transformed == value {
+                return Ok(None);
+            }
+            // The span edit is spliced between quotes in the source — escape
+            // the transformed body (paths can contain JSON-special bytes).
+            return Ok(Some(json_string_escape(&transformed)));
+        }
         if let Some(min) = rule.min_length {
             if value.len() < min {
                 return Ok(None);
@@ -390,6 +400,12 @@ pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Vec<u8
 pub(crate) fn replace_value(value: &str, rule: &FieldRule, store: &MappingStore) -> Result<String> {
     if rule.skip {
         return Ok(value.to_string());
+    }
+    // Path-entity rules replace only identity segments; full URLs (with a
+    // scheme) fall through to whole-value category replacement so the host
+    // is scrubbed too.
+    if rule.path_entities && !value.contains("://") {
+        return path_entities::scrub_gitlab_path_entities(value, store);
     }
     if let Some(min) = rule.min_length {
         if value.len() < min {
