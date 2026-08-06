@@ -2336,3 +2336,54 @@ fn path_entities_scrub_route_identity() {
         "syslog line structure must survive; got:\n{result}"
     );
 }
+
+/// describe_configmaps dumps rendered config bodies verbatim. No block-aware
+/// processor exists (roadmap), but the scanner pass with the DSN/FQDN/token
+/// detectors must already catch the credential-bearing lines.
+#[test]
+fn describe_configmaps_bodies_covered_by_scan_pass() {
+    let dir = tempdir().unwrap();
+    let sentry_key = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
+    let input = dir.path().join("describe_configmaps");
+    fs::write(
+        &input,
+        format!(
+            "Name: gitlab-rails-config\nData\n====\ngitlab.yml.erb:\n----\nproduction:\n  gitlab:\n    host: 'gitlab.corp-internal.net'\n  sentry:\n    sentry_dsn: 'https://{sentry_key}@sentry.example.com/12'\n  ldap:\n    bind_dn: 'cn=svc-gitlab,ou=service,dc=corp,dc=net'\n"
+        ),
+    )
+    .unwrap();
+    let output = dir.path().join("describe_configmaps-sanitized");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        !result.contains(sentry_key),
+        "Sentry DSN key must be scrubbed from the config body; got:\n{result}"
+    );
+    assert!(
+        !result.contains("gitlab.corp-internal.net"),
+        "quoted FQDN must be scrubbed from the config body; got:\n{result}"
+    );
+    assert!(
+        result.contains("Data\n===="),
+        "describe structure must survive; got:\n{result}"
+    );
+}
