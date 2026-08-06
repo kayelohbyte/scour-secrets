@@ -228,6 +228,24 @@ impl FileProcessor<'_> {
             }
             print_archive_stats(output_path, &stats);
 
+            // The output filename is derived from the input filename, which
+            // for gitlabsos tarballs embeds the machine hostname. Entry paths
+            // inside the archive are scrubbed; the outer filename is the
+            // user's to rename, so warn when it still contains a value that
+            // was redacted inside (the value itself is not repeated here).
+            if let Some(name) = output_path.file_name().and_then(|n| n.to_str()) {
+                let leaked = fp
+                    .store
+                    .iter_since(scour_secrets::store::StoreSnapshot::start())
+                    .any(|(_, original, _)| original.len() >= 4 && name.contains(original.as_str()));
+                if leaked {
+                    warn!(
+                        output = %output_path.display(),
+                        "output filename contains a value that was redacted inside the archive — rename the file before sharing it"
+                    );
+                }
+            }
+
             if filter_active && stats.files_processed == 0 && stats.entries_filtered > 0 {
                 warn!(
                     archive = %input.display(),

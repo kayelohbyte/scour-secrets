@@ -18,7 +18,9 @@
 # the scrubber dropped it; Sentry DSNs embed an auth key).
 - processor: key-value
   extensions: [".rb"]
-  include: ["gitlab.rb", "*/gitlab.rb"]
+  # gitlabsos copies every /etc/gitlab/*.rb (sites keep split includes and
+  # roles.rb alongside gitlab.rb — same DSL, same secrets).
+  include: ["gitlab.rb", "*/gitlab.rb", "**/etc/gitlab/*.rb"]
   options:
     delimiter: "="
     secondary_delimiter: "=>,:"
@@ -123,7 +125,9 @@
     - "all_values.yaml"
     - "all_values_rev_*.yaml"
   fields:
-    # Generic credential fields (catches inlined passwords/tokens anywhere)
+    # Generic credential fields (catches inlined passwords/tokens in user
+    # override files; in the chart's own values these are usually maps, not
+    # scalars — the scalar leaves are the .secret/.key refs below)
     - pattern: "*.password"
       category: custom:password
       label: gitlab_helm_password
@@ -136,43 +140,96 @@
       category: auth_token
       label: gitlab_helm_auth_token
 
-    # GitLab-specific global paths
-    - pattern: "global.smtp.password"
-      category: custom:password
-      label: gitlab_helm_smtp_password
-    - pattern: "global.psql.password"
-      category: custom:password
-      label: gitlab_helm_psql_password
-    - pattern: "global.redis.auth.secret"
+    # K8s secret-reference leaves. The chart's universal credential convention
+    # is `X: {secret: <name>, key: <field>}` — for nearly every credential the
+    # actual values leaves are `….secret` / `….key` / `….secretName`, naming
+    # the customer's Secret object. These close ~60 paths (psql, smtp, redis,
+    # gitaly, praefect, shell, pages, kas, registry, omniauth, incomingEmail,
+    # serviceDesk, ldap, object storage, TLS) in three rules.
+    - pattern: "*.secret"
       category: auth_token
-      label: gitlab_helm_redis_auth_secret
-    - pattern: "global.gitaly.authToken"
+      label: gitlab_helm_secret_ref
+      min_length: 4
+    - pattern: "*.key"
       category: auth_token
-      label: gitlab_helm_gitaly_auth_token
-    - pattern: "global.initialRootPassword"
-      category: custom:password
-      label: gitlab_helm_initial_root_password
-    # MinIO (used as object storage in GitLab Helm deployments)
-    - pattern: "minio.accessKey"
+      label: gitlab_helm_key_ref
+      min_length: 4
+    - pattern: "*.secretName"
       category: auth_token
-      label: gitlab_helm_minio_access_key
-    - pattern: "minio.secretKey"
+      label: gitlab_helm_secret_name
+      min_length: 4
+
+    # Sentry DSNs embed an auth key before the @ — leaf spellings in the
+    # chart: dsn, clientside_dsn, sentryDSN, dsnString.
+    - pattern: "*dsn*"
+      category: url
+      label: gitlab_helm_dsn
+    - pattern: "*DSN*"
+      category: url
+      label: gitlab_helm_dsn_uc
+
+    # Inline plaintext credentials with non-generic leaf names.
+    - pattern: "*.integrationKey"
       category: auth_token
-      label: gitlab_helm_minio_secret_key
-    # KAS and Pages secrets
-    - pattern: "gitlab.kas.*.secret"
+      label: gitlab_helm_duo_integration_key
+    - pattern: "*.maxmindLicenseKey"
       category: auth_token
-      label: gitlab_helm_kas_secret
-    - pattern: "gitlab.gitlab-pages.*.secret"
+      label: gitlab_helm_maxmind_license_key
+    # Omniauth provider entries without a secret: ref are inlined whole into
+    # the rendered config — app_id/app_secret (and camelCase twins) are the
+    # OAuth client credentials.
+    - pattern: "*.app_id"
       category: auth_token
-      label: gitlab_helm_pages_secret
-    # Registry storage credentials (S3/GCS/Azure backends)
-    - pattern: "registry.storage.*.accesskey"
+      label: gitlab_helm_omniauth_app_id
+    - pattern: "*.appId"
       category: auth_token
-      label: gitlab_helm_registry_access_key
-    - pattern: "registry.storage.*.secretkey"
+      label: gitlab_helm_omniauth_app_id_cc
+    - pattern: "*.app_secret"
       category: auth_token
-      label: gitlab_helm_registry_secret_key
+      label: gitlab_helm_omniauth_app_secret
+    - pattern: "*.appSecret"
+      category: auth_token
+      label: gitlab_helm_omniauth_app_secret_cc
+    - pattern: "*.bind_dn"
+      category: auth_token
+      label: gitlab_helm_ldap_bind_dn
+    - pattern: "*.user_name"
+      category: name
+      label: gitlab_helm_smtp_user_name
+      min_length: 4
+    - pattern: "*.username"
+      category: name
+      label: gitlab_helm_username
+      min_length: 4
+    # MinIO notifier DSNs carry full credentials inline.
+    - pattern: "*.connectionString"
+      category: auth_token
+      label: gitlab_helm_connection_string
+    - pattern: "*.dsnString"
+      category: auth_token
+      label: gitlab_helm_dsn_string
+    # Gitaly backup Go CDK URL — object-store credentials ride the query string.
+    - pattern: "*.goCloudUrl"
+      category: url
+      label: gitlab_helm_go_cloud_url
+    # Registry webhook notification headers (Authorization: Bearer …).
+    - pattern: "*.headers.*"
+      category: auth_token
+      label: gitlab_helm_notification_header
+      min_length: 8
+    # User-supplied env vars rendered as literal container values — the most
+    # common place customers inline tokens.
+    - pattern: "extraEnv.*"
+      category: auth_token
+      label: gitlab_helm_extra_env
+      min_length: 8
+    - pattern: "*.extraEnv.*"
+      category: auth_token
+      label: gitlab_helm_extra_env_nested
+      min_length: 8
+    - pattern: "global.clickhouse.*.url"
+      category: url
+      label: gitlab_helm_clickhouse_url
 
 # --- Rendered chart manifests (helm get manifest > helm_manifest.yaml, kubeSOS) ---
 # Multi-document YAML; can embed Secret objects and literal container env values.
@@ -678,6 +735,147 @@
       category: name
       label: geo_log_meta_namespace
 
+# --- Additional Rails NDJSON logs sharing the ApplicationContext shape ---
+# update_mirror_service_json.log: remote mirror URLs embed user:token@ creds.
+# importer.log: source-project URLs with import tokens. kubernetes.log:
+# cluster API URLs + tokens. elasticsearch.log / zoekt.log: search backend
+# URLs. git_json.log: raw git command lines + repo paths. The "*url*" glob
+# catches url / import_url / http_url_to_repo across all of them.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "update_mirror_service_json.log"
+    - "importer.log"
+    - "kubernetes.log"
+    - "elasticsearch.log"
+    - "zoekt.log"
+    - "git_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*url*"
+      category: url
+      label: rails_misc_log_url
+    - pattern: "username"
+      category: name
+      label: rails_misc_log_username
+    - pattern: "meta.user"
+      category: name
+      label: rails_misc_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: rails_misc_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: rails_misc_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: rails_misc_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: rails_misc_log_meta_namespace
+    - pattern: "meta.root_namespace"
+      category: name
+      label: rails_misc_log_meta_root_namespace
+
+# --- LDAP sync log (ldap_json.log) ---
+# DNs and account identifiers; emails inside message text are caught by the
+# default email pattern.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "ldap_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*bind_dn*"
+      category: auth_token
+      label: ldap_log_bind_dn
+    - pattern: "*.dn"
+      category: name
+      label: ldap_log_dn
+    - pattern: "dn"
+      category: name
+      label: ldap_log_dn_top
+    - pattern: "uid"
+      category: name
+      label: ldap_log_uid
+    - pattern: "username"
+      category: name
+      label: ldap_log_username
+    - pattern: "meta.user"
+      category: name
+      label: ldap_log_meta_user
+
+# --- AI features log (llm.log) ---
+# Prompts and completions are arbitrary user content — highest-sensitivity
+# Rails log. min_length keeps enum-ish short values readable.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "llm.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*prompt*"
+      category: auth_token
+      label: llm_log_prompt
+      min_length: 8
+    - pattern: "*completion*"
+      category: auth_token
+      label: llm_log_completion
+      min_length: 8
+    - pattern: "meta.user"
+      category: name
+      label: llm_log_meta_user
+    - pattern: "meta.project"
+      category: name
+      label: llm_log_meta_project
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: llm_log_meta_client_id
+
+# --- Database load balancing log (database_load_balancing.log) ---
+# Replica host names/IPs on host_online/host_offline events.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "database_load_balancing.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*host*"
+      category: hostname
+      label: db_lb_log_host
+      min_length: 2
+    - pattern: "meta.user"
+      category: name
+      label: db_lb_log_meta_user
+
+# --- Mailroom structured log (mail_room_json.log) ---
+# Service Desk / reply-by-email processing: mailbox accounts and message
+# recipients. GitLabSOS: gitlab-rails/mail_room_json.log and
+# mailroom/mail_room_json.log.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "mail_room_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*email*"
+      category: email
+      label: mailroom_log_email
+      min_length: 4
+    - pattern: "*mailbox*"
+      category: email
+      label: mailroom_log_mailbox
+      min_length: 4
+    - pattern: "host"
+      category: hostname
+      label: mailroom_log_host
+      min_length: 2
+
 # --- GitLab Shell log (gitlab-shell.log / gitlab_shell.log) ---
 # originalCommand leaks group/project.git from git-upload-pack / git-receive-pack calls.
 # gitlab-shell_*.log is the kubeSOS pod-log name.
@@ -721,6 +919,79 @@
       category: hostname
       label: os_kernel_domainname
       min_length: 2
+
+# --- License info (gitlab:license:info rake output) ---
+# "Label: value" lines carrying licensee PII: name, company, and the email
+# associated with the license (verified leaking in real bundles — GitLab's
+# own scrubber excludes this file entirely).
+- processor: key-value
+  extensions: [""]
+  include: ["license_info", "*/license_info"]
+  options:
+    delimiter: ":"
+  fields:
+    - pattern: "*Email*"
+      category: email
+      label: license_info_email
+    - pattern: "*Company*"
+      category: name
+      label: license_info_company
+    - pattern: "Name"
+      category: name
+      label: license_info_name
+    - pattern: "Licensee"
+      category: name
+      label: license_info_licensee
+
+# --- sshd_config (gitlabsos flattens /etc/ssh/sshd_config to etc/sshd_config) ---
+# Access-control directives name real accounts/groups; ListenAddress pins
+# the host's IPs. Key file paths (HostKey, AuthorizedKeysFile) are kept —
+# they're layout, not identity.
+- processor: key-value
+  extensions: [""]
+  include: ["sshd_config", "*/sshd_config"]
+  options:
+    delimiter: " "
+    comment_prefix: "#"
+  fields:
+    - pattern: "AllowUsers"
+      category: name
+      label: sshd_allow_users
+    - pattern: "DenyUsers"
+      category: name
+      label: sshd_deny_users
+    - pattern: "AllowGroups"
+      category: name
+      label: sshd_allow_groups
+    - pattern: "DenyGroups"
+      category: name
+      label: sshd_deny_groups
+    - pattern: "ListenAddress"
+      category: ipv4
+      label: sshd_listen_address
+      min_length: 2
+
+# --- Search/Geo rake outputs (elastic_info, zoekt_info, gitlab_geo_status) ---
+# "Label: value" lines; URLs can embed user:pass@ and always pin internal
+# hosts, Name is the Geo site name.
+- processor: key-value
+  extensions: [""]
+  include:
+    - "elastic_info"
+    - "*/elastic_info"
+    - "zoekt_info"
+    - "*/zoekt_info"
+    - "gitlab_geo_status"
+    - "*/gitlab_geo_status"
+  options:
+    delimiter: ":"
+  fields:
+    - pattern: "*URL*"
+      category: url
+      label: rake_info_url
+    - pattern: "Name"
+      category: name
+      label: rake_info_name
 
 # --- Process listings (ps, top_cpu, top_res) ---
 # The USER column carries OS usernames; the discovered names propagate to

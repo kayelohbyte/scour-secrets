@@ -206,10 +206,12 @@ pub(crate) fn common_allow_patterns() -> Vec<String> {
         "::1".into(),
         "localhost".into(),
         "localhost.localdomain".into(),
-        "http://localhost*".into(),
-        "https://localhost*".into(),
-        "http://127.0.0.1*".into(),
-        "https://127.0.0.1*".into(),
+        // Query-less localhost URLs only: internal-API calls carry secrets in
+        // the query string (gitlab-shell logs `http://localhost:8080/api/v4/
+        // internal/allowed?key=<secret>`), so a bare `http://localhost*` glob
+        // would allowlist the secret along with the URL.
+        r"regex:(?i)^https?://localhost(:\d+)?(/[^?#]*)?$".into(),
+        r"regex:(?i)^https?://127\.0\.0\.1(:\d+)?(/[^?#]*)?$".into(),
         "example.com".into(),
         "example.org".into(),
         "example.net".into(),
@@ -309,7 +311,15 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
             "url",
             "credential_url",
         ),
-        e(r#"https?://[^\s"'<>;]+"#, "url", "url"),
+        // Beyond http(s): connection-string schemes (redis://, postgres://,
+        // amqp://, ldap://, …) carry internal hosts and often inline
+        // credentials. Enumerated rather than `[a-z]+://` so that `unix://`
+        // socket paths and `file://` paths — local, no host — stay readable.
+        e(
+            r#"(?:https?|wss?|ftps?|ssh|git|redis|rediss|postgres|postgresql|mysql|mongodb|amqps?|nats|ldaps?|smtps?|imaps?|grpcs?|tcp|s3|gs)://[^\s"'<>;]+"#,
+            "url",
+            "url",
+        ),
         e(
             r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----",
             "auth_token",
@@ -318,8 +328,11 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
         // Capture group 1 is the value only, so the `key=` keyword and any
         // trailing structured context (`,ssl=True`, `&sslmode=require`) are
         // preserved for troubleshooting — only the secret itself is redacted.
+        // `>` in the separator class covers Ruby hashrockets
+        // (`'secret_access_key' => 'wJalr…'`), the gitlab.rb object-store
+        // idiom that a plain `=`/`:` separator misses.
         e(
-            r#"(?i)(?:api_key|api_secret|access_token|client_secret|private_key|secret_key|auth_key|signing_key|jwt_secret|jwt_key)[\s:="']+([A-Za-z0-9._~+/=-]{16,})"#,
+            r#"(?i)(?:api_key|api_secret|access_token|client_secret|private_key|secret_key|secret_access_key|access_key|accesskey|secretkey|account_key|accountkey|auth_key|signing_key|jwt_secret|jwt_key)[\s:="'>]+([A-Za-z0-9._~+/=-]{16,})"#,
             "auth_token",
             "secret_kv",
         ),

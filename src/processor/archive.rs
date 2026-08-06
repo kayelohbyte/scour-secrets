@@ -650,6 +650,20 @@ impl ArchiveProcessor {
         }
     }
 
+    /// Scrub an archive entry name (or symlink target) before it is written
+    /// to the output archive.
+    ///
+    /// gitlabsos bakes the machine's hostname into the tarball root directory
+    /// (`gitlabsos.<hostname>_<timestamp>_<services>/…`), so every entry path
+    /// carries it. Contents are scrubbed by the discovered-literal pass;
+    /// leaving the paths untouched would ship the identifier anyway. Matching
+    /// and filtering always use the *original* path — only the written name
+    /// changes — so profile include-globs keep working.
+    fn sanitize_entry_name(&self, name: &str) -> Result<String> {
+        let (bytes, _stats) = self.scanner.scan_bytes(name.as_bytes())?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Sanitize a file entry given its raw bytes.
     ///
     /// Returns the sanitized bytes together with a fresh [`ArchiveStats`]
@@ -1388,11 +1402,16 @@ impl ArchiveProcessor {
 
             for (i, entry) in buffered.iter().enumerate() {
                 if !entry.is_file {
+                    let out_path = self.sanitize_entry_name(&entry.path)?;
+                    let out_link = match &entry.link_name {
+                        Some(l) => Some(self.sanitize_entry_name(&l.to_string_lossy())?),
+                        None => None,
+                    };
                     append_tar_entry(
                         &mut builder,
                         entry.header.clone(),
-                        &entry.path,
-                        entry.link_name.as_deref(),
+                        &out_path,
+                        out_link.as_deref().map(Path::new),
                         &entry.data,
                     )?;
                     stats.entries_skipped += 1;
@@ -1413,7 +1432,7 @@ impl ArchiveProcessor {
                 append_tar_entry(
                     &mut builder,
                     entry.header.clone(),
-                    &entry.path,
+                    &self.sanitize_entry_name(&entry.path)?,
                     None,
                     &sanitized_buf,
                 )?;
@@ -1431,11 +1450,16 @@ impl ArchiveProcessor {
                                   processor: &ArchiveProcessor|
              -> Result<()> {
                 if !entry.is_file {
+                    let out_path = processor.sanitize_entry_name(&entry.path)?;
+                    let out_link = match &entry.link_name {
+                        Some(l) => Some(processor.sanitize_entry_name(&l.to_string_lossy())?),
+                        None => None,
+                    };
                     append_tar_entry(
                         builder,
                         entry.header.clone(),
-                        &entry.path,
-                        entry.link_name.as_deref(),
+                        &out_path,
+                        out_link.as_deref().map(Path::new),
                         &entry.data,
                     )?;
                     stats.entries_skipped += 1;
@@ -1455,7 +1479,7 @@ impl ArchiveProcessor {
                 append_tar_entry(
                     builder,
                     entry.header.clone(),
-                    &entry.path,
+                    &processor.sanitize_entry_name(&entry.path)?,
                     None,
                     &sanitized_buf,
                 )?;
@@ -1490,7 +1514,18 @@ impl ArchiveProcessor {
                             SanitizeError::ArchiveError(format!("read '{path}': {e}"))
                         })?;
                         drop(entry);
-                        append_tar_entry(&mut builder, header, &path, link_name.as_deref(), &data)?;
+                        let out_path = self.sanitize_entry_name(&path)?;
+                        let out_link = match &link_name {
+                            Some(l) => Some(self.sanitize_entry_name(&l.to_string_lossy())?),
+                            None => None,
+                        };
+                        append_tar_entry(
+                            &mut builder,
+                            header,
+                            &out_path,
+                            out_link.as_deref().map(Path::new),
+                            &data,
+                        )?;
                         stats.entries_skipped += 1;
                         self.emit_progress(&stats, None, &path);
                         continue;
@@ -1515,7 +1550,13 @@ impl ArchiveProcessor {
                     drop(entry);
                     self.emit_entry_bytes(&path, &sanitized_buf);
 
-                    append_tar_entry(&mut builder, header, &path, None, &sanitized_buf)?;
+                    append_tar_entry(
+                        &mut builder,
+                        header,
+                        &self.sanitize_entry_name(&path)?,
+                        None,
+                        &sanitized_buf,
+                    )?;
 
                     stats.merge(&entry_stats);
                     stats.files_processed += 1;
@@ -1717,7 +1758,8 @@ impl ArchiveProcessor {
             for (i, meta) in metas.iter().enumerate() {
                 let options = make_options(meta);
                 if meta.is_dir {
-                    zip_out.add_directory(&meta.name, options).map_err(|e| {
+                    let out_name = self.sanitize_entry_name(&meta.name)?;
+                    zip_out.add_directory(&out_name, options).map_err(|e| {
                         SanitizeError::ArchiveError(format!("add dir '{}': {}", meta.name, e))
                     })?;
                     stats.entries_skipped += 1;
@@ -1735,7 +1777,8 @@ impl ArchiveProcessor {
                     .expect("file entry sanitization result missing");
                 stats.merge(&entry_stats);
                 self.emit_entry_bytes(&meta.name, &sanitized_buf);
-                zip_out.start_file(&meta.name, options).map_err(|e| {
+                let out_name = self.sanitize_entry_name(&meta.name)?;
+                zip_out.start_file(&out_name, options).map_err(|e| {
                     SanitizeError::ArchiveError(format!("start file '{}': {}", meta.name, e))
                 })?;
                 zip_out.write_all(&sanitized_buf).map_err(|e| {
@@ -1754,7 +1797,8 @@ impl ArchiveProcessor {
             for (i, meta) in metas.iter().enumerate() {
                 let options = make_options(meta);
                 if meta.is_dir {
-                    zip_out.add_directory(&meta.name, options).map_err(|e| {
+                    let out_name = self.sanitize_entry_name(&meta.name)?;
+                    zip_out.add_directory(&out_name, options).map_err(|e| {
                         SanitizeError::ArchiveError(format!("add dir '{}': {}", meta.name, e))
                     })?;
                     stats.entries_skipped += 1;
@@ -1789,7 +1833,8 @@ impl ArchiveProcessor {
                 drop(data);
                 self.emit_entry_bytes(&meta.name, &sanitized_buf);
 
-                zip_out.start_file(&meta.name, options).map_err(|e| {
+                let out_name = self.sanitize_entry_name(&meta.name)?;
+                zip_out.start_file(&out_name, options).map_err(|e| {
                     SanitizeError::ArchiveError(format!("start file '{}': {}", meta.name, e))
                 })?;
                 zip_out.write_all(&sanitized_buf).map_err(|e| {

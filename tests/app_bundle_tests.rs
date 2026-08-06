@@ -1407,3 +1407,387 @@ fn new_rails_and_runit_logs_are_scrubbed() {
         );
     }
 }
+
+/// Single-line Ruby hash literals in gitlab.rb (the object_store connection
+/// idiom) never reach a key-value field rule — the credential values must be
+/// caught by the inline-hash regexes / broadened secret_kv instead.
+#[test]
+fn gitlab_rb_inline_hash_secrets_scrubbed() {
+    let dir = tempdir().unwrap();
+    let sq_secret = "wJalrXUtnFEMIK7MDENGbPxRfiCY";
+    let dq_secret = "dqhashsecretvalue123456789ab";
+    let input = dir.path().join("gitlab.rb");
+    fs::write(
+        &input,
+        format!(
+            "gitlab_rails['object_store']['connection'] = {{ 'provider' => 'AWS', 'region' => 'us-east-1', 'aws_secret_access_key' => '{sq_secret}' }}\n\
+             gitlab_rails['omniauth_providers'] = [{{ \"name\" => \"saml\", \"client_secret\" => \"{dq_secret}\" }}]\n"
+        ),
+    )
+    .unwrap();
+    let output = dir.path().join("gitlab-sanitized.rb");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        !result.contains(sq_secret),
+        "single-quoted inline-hash secret must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        !result.contains(dq_secret),
+        "double-quoted inline-hash secret must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        result.contains("'region' => 'us-east-1'"),
+        "non-credential hash members must survive; got:\n{result}"
+    );
+}
+
+/// gitlab-shell logs its internal-API URL with the shell secret in a `key=`
+/// query parameter. The default localhost allow entries previously matched
+/// the whole URL and protected the secret; they now stop at the query string.
+#[test]
+fn gitlab_shell_url_key_param_is_scrubbed() {
+    let dir = tempdir().unwrap();
+    let secret = "shellsecrettokenvalue1234";
+    let input = dir.path().join("gitlab-shell.log");
+    fs::write(
+        &input,
+        format!(
+            r#"{{"level":"info","msg":"internal api call","url":"http://localhost:8080/api/v4/internal/allowed?key={secret}"}}"#
+        ),
+    )
+    .unwrap();
+    let output = dir.path().join("gitlab-shell-sanitized.log");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        !result.contains(secret),
+        "?key= secret must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        result.contains("internal api call"),
+        "log message must survive; got:\n{result}"
+    );
+}
+
+/// Helm values: the chart's universal `X: {secret: <name>, key: <field>}`
+/// credential convention and inlined omniauth provider credentials are
+/// covered by the *.secret / *.key / *.app_secret rules.
+#[test]
+fn helm_secret_refs_and_omniauth_scrubbed() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("user_supplied_values.yaml");
+    fs::write(
+        &input,
+        "global:\n\
+         \x20 psql:\n\
+         \x20   password:\n\
+         \x20     secret: customer-postgres-creds\n\
+         \x20     key: postgres-password\n\
+         \x20 appConfig:\n\
+         \x20   omniauth:\n\
+         \x20     providers:\n\
+         \x20       - name: saml\n\
+         \x20         app_secret: samlappsecret9876\n",
+    )
+    .unwrap();
+    let output = dir.path().join("values-sanitized.yaml");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    for secret in [
+        "customer-postgres-creds",
+        "postgres-password",
+        "samlappsecret9876",
+    ] {
+        assert!(
+            !result.contains(secret),
+            "expected {secret:?} to be scrubbed; got:\n{result}"
+        );
+    }
+    assert!(
+        result.contains("name: saml"),
+        "provider name must survive; got:\n{result}"
+    );
+}
+
+/// Coverage for the PR-1 batch of previously-unscrubbed gitlabsos artifacts:
+/// update_mirror_service_json.log, ldap_json.log, llm.log,
+/// database_load_balancing.log, mail_room_json.log, license_info,
+/// etc/sshd_config, and postfix mail.log relay hosts.
+#[test]
+fn misc_rails_logs_and_command_outputs_scrubbed() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let mirror_token = "mirrortok1234567890abc";
+    let ldap_dn = "cn=ldapadminuser,dc=corp,dc=net";
+    let llm_prompt = "summarize secret project atlantis-x";
+    let db_host = "replica-db-01.corp.internal";
+    let mailroom_addr = "svcdesk@corp-mail.io";
+    let license_email = "license-admin@acmewidgets.io";
+    let license_company = "ACME Widgets Ltd";
+    let ssh_user = "deployoperator";
+    let relay_host = "smtp-relay.corp-mail.io";
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "var/log/gitlab/gitlab-rails/update_mirror_service_json.log",
+                format!(
+                    r#"{{"url":"https://mirroruser:{mirror_token}@git.internal.corp/g/p.git"}}"#
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/gitlab-rails/ldap_json.log",
+                format!(r#"{{"dn":"{ldap_dn}"}}"#).as_bytes(),
+            ),
+            (
+                "var/log/gitlab/gitlab-rails/llm.log",
+                format!(r#"{{"prompt":"{llm_prompt}"}}"#).as_bytes(),
+            ),
+            (
+                "var/log/gitlab/gitlab-rails/database_load_balancing.log",
+                format!(r#"{{"event":"host_online","db_host":"{db_host}"}}"#).as_bytes(),
+            ),
+            (
+                "var/log/gitlab/gitlab-rails/mail_room_json.log",
+                format!(r#"{{"context":{{"email":"{mailroom_addr}"}}}}"#).as_bytes(),
+            ),
+            (
+                "license_info",
+                format!(
+                    "Company: {license_company}\nEmail associated with license: {license_email}\nPlan: premium\n"
+                )
+                .as_bytes(),
+            ),
+            (
+                "etc/sshd_config",
+                format!("Port 22\nAllowUsers {ssh_user} emergencyops\nListenAddress 203.0.113.7\n")
+                    .as_bytes(),
+            ),
+            (
+                "var/log/mail.log",
+                format!(
+                    "Jun 26 10:53:07 bundlehost postfix/smtp[1234]: 4FhKq: to=<user1@corp-mail.io>, relay={relay_host}[10.0.5.9]:25, status=sent (250 ok)\n"
+                )
+                .as_bytes(),
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    for secret in [
+        mirror_token,
+        ldap_dn,
+        llm_prompt,
+        db_host,
+        mailroom_addr,
+        license_email,
+        license_company,
+        ssh_user,
+        relay_host,
+    ] {
+        assert!(
+            !result.contains(secret),
+            "expected {secret:?} to be scrubbed; got:\n{result}"
+        );
+    }
+    assert!(
+        result.contains("Plan: premium"),
+        "non-sensitive license_info lines must survive; got:\n{result}"
+    );
+    assert!(
+        result.contains("Port 22"),
+        "non-sensitive sshd_config directives must survive; got:\n{result}"
+    );
+    assert!(
+        result.contains("status=sent"),
+        "postfix line structure must survive; got:\n{result}"
+    );
+}
+
+/// Readability regression guard: public-infrastructure documentation URLs in
+/// gitlab.rb comments and query-less localhost health URLs stay readable.
+#[test]
+fn docs_and_localhost_urls_survive() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("gitlab.rb");
+    fs::write(
+        &input,
+        "# docs: https://docs.gitlab.com/omnibus/settings/nginx.html\n\
+         health_check = 'http://localhost:8080/-/health'\n",
+    )
+    .unwrap();
+    let output = dir.path().join("gitlab-sanitized.rb");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        result.contains("https://docs.gitlab.com/omnibus/settings/nginx.html"),
+        "docs URL must stay readable; got:\n{result}"
+    );
+    assert!(
+        result.contains("http://localhost:8080/-/health"),
+        "query-less localhost URL must stay readable; got:\n{result}"
+    );
+}
+
+/// gitlabsos bakes the machine hostname into the tarball root directory, so
+/// every entry path carries it. Contents were already scrubbed via the
+/// discovered-literal pass; the written entry paths must be scrubbed too.
+#[test]
+fn archive_entry_paths_are_scrubbed() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let host = "bundlehost-xyz01";
+    let root = format!("gitlabsos.{host}_20260626-144506_gitaly");
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                &format!("{root}/sysctl_a"),
+                format!("kernel.hostname = {host}\n").as_bytes(),
+            ),
+            (&format!("{root}/uptime"), b"10:00 up 3 days\n"),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Collect the sanitized archive's entry names.
+    let f = fs::File::open(outdir.join("bundle.sanitized.tar.gz")).unwrap();
+    let dec = flate2::read::GzDecoder::new(f);
+    let mut ar = tar::Archive::new(dec);
+    let names: Vec<String> = ar
+        .entries()
+        .unwrap()
+        .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+        .collect();
+
+    assert!(
+        names.iter().all(|n| !n.contains(host)),
+        "hostname must be scrubbed from entry paths; got: {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("/sysctl_a")),
+        "entry basenames must be preserved; got: {names:?}"
+    );
+}
