@@ -2159,3 +2159,102 @@ fn nginx_logfmt_and_service_logs_scrubbed() {
         "prometheus message must survive; got:\n{result}"
     );
 }
+
+/// Sibling-conditional params scrubbing: a short value is identifying when
+/// its sibling "key" says namespace_id/project_id, and vocabulary when it
+/// says branch. correlation_id stays readable under the skip rule.
+#[test]
+fn params_sibling_rules_and_skip_fields() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("api_json.log");
+    fs::write(
+        &input,
+        concat!(
+            r#"{"params":[{"key":"namespace_id","value":"grp4"},{"key":"branch","value":"main"}]}"#,
+            "\n",
+            r#"{"exception":"x","extra":{"correlation_id":"c0rr3lati0nId42","api_key":"sk_live_secretvalue123"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let output = dir.path().join("api_json-sanitized.log");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        !result.contains("grp4"),
+        "namespace_id value must be scrubbed at any length; got:\n{result}"
+    );
+    assert!(
+        result.contains("\"main\""),
+        "branch vocabulary must survive; got:\n{result}"
+    );
+    assert!(
+        result.contains("namespace_id"),
+        "the key member itself must survive; got:\n{result}"
+    );
+}
+
+/// The exceptions stanza's skip rule keeps correlation_id readable while
+/// the extra.* glob scrubs the rest.
+#[test]
+fn exceptions_correlation_id_skipped_extra_scrubbed() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("exceptions_json.log");
+    fs::write(
+        &input,
+        concat!(
+            r#"{"extra":{"correlation_id":"c0rr3lati0nId42","api_key":"sk_live_secretvalue123"}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let output = dir.path().join("exceptions-sanitized.log");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        result.contains("c0rr3lati0nId42"),
+        "correlation_id must stay readable; got:\n{result}"
+    );
+    assert!(
+        !result.contains("sk_live_secretvalue123"),
+        "extra.* glob must scrub the rest; got:\n{result}"
+    );
+}

@@ -289,6 +289,17 @@
     # common short CI/API vocabulary ("main", "head", "push", "tags", "blob")
     # out of the discovered-literal store — at length 4 those words would be
     # seeded as bundle-wide literals and rewrite themselves everywhere.
+    # When the sibling "key" marks the value as an identifier, scrub it
+    # regardless of the generic min_length below — short slugs ("gitlab-org",
+    # "main") are identifying in that position. Name category propagates
+    # word-bounded, limiting collateral rewrites of common words.
+    - pattern: "params.value"
+      category: name
+      label: rails_log_params_entity
+      min_length: 2
+      when_sibling:
+        key: "key"
+        equals: ["namespace_id", "project_id", "group_id", "username", "user_id"]
     - pattern: "params.value"
       category: auth_token
       label: rails_log_params_value
@@ -325,6 +336,11 @@
     # stdout, so this stanza also carries the union of the sibling stanzas'
     # fields (exceptions extra.*, graphql variables.*, integrations url,
     # audit author/target/ip). Inert for a plain production_json.log.
+    # correlation_id is the cross-log join key support engineers grep for —
+    # keep it readable (it is random, not user data).
+    - pattern: "extra.correlation_id"
+      skip: true
+      label: rails_log_skip_correlation_id
     - pattern: "extra.*"
       category: auth_token
       label: rails_log_extra
@@ -362,6 +378,13 @@
   options:
     skip_invalid: "true"
   fields:
+    - pattern: "params.value"
+      category: name
+      label: api_log_params_entity
+      min_length: 2
+      when_sibling:
+        key: "key"
+        equals: ["namespace_id", "project_id", "group_id", "username", "user_id"]
     - pattern: "params.value"
       category: auth_token
       label: api_log_params_value
@@ -468,6 +491,9 @@
   options:
     skip_invalid: "true"
   fields:
+    - pattern: "extra.correlation_id"
+      skip: true
+      label: exceptions_log_skip_correlation_id
     - pattern: "extra.*"
       category: auth_token
       label: exceptions_log_extra

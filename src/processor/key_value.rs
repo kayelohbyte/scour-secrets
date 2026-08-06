@@ -95,7 +95,7 @@ enum LineState {
     /// Collecting lines of a heredoc until `end_marker` is seen.
     Heredoc {
         end_marker: String,
-        rule: FieldRule,
+        rule: Box<FieldRule>,
         lines: Vec<String>,
         /// `true` for `<<~` squiggly heredocs: the minimum leading indentation
         /// is stripped from the body before passing to the sub-processor, then
@@ -278,7 +278,7 @@ fn process_line(
                             output.push('\n');
                             *state = LineState::Heredoc {
                                 end_marker: marker,
-                                rule: rule.clone(),
+                                rule: Box::new(rule.clone()),
                                 lines: Vec::new(),
                                 strip_indent,
                             };

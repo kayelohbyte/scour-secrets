@@ -205,6 +205,33 @@ pub struct FieldRule {
     /// Ignored when `sub_processor` is `None`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub_fields: Vec<FieldRule>,
+
+    /// When `true`, a match on this rule leaves the value untouched and
+    /// stops rule/field-signal evaluation for the field. Place skip rules
+    /// before broad globs to carve out fields that must stay readable
+    /// (`extra.correlation_id` before `extra.*`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip: bool,
+
+    /// Only match when a sibling field in the same JSON object satisfies
+    /// the predicate. Lets a rule fire conditionally on context — GitLab's
+    /// `params` entries are `{"key": …, "value": …}` pairs where `value`
+    /// is identifying only for certain `key`s. Evaluated by the JSON tree
+    /// and span walkers; processors without sibling context (key-value,
+    /// columns) never match such a rule, and evaluation falls through to
+    /// later rules in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_sibling: Option<Box<SiblingPredicate>>,
+}
+
+/// Sibling-field predicate for [`FieldRule::when_sibling`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiblingPredicate {
+    /// Sibling field name (a raw member name in the same object, not a
+    /// dot path).
+    pub key: String,
+    /// Values that satisfy the predicate (exact string match, any of).
+    pub equals: Vec<String>,
 }
 
 impl FieldRule {
@@ -218,6 +245,8 @@ impl FieldRule {
             min_length: None,
             sub_processor: None,
             sub_fields: Vec::new(),
+            skip: false,
+            when_sibling: None,
         }
     }
 
@@ -225,6 +254,28 @@ impl FieldRule {
     #[must_use]
     pub fn with_min_length(mut self, min: usize) -> Self {
         self.min_length = Some(min);
+        self
+    }
+
+    /// Mark this rule as a skip rule (matched fields are left untouched).
+    #[must_use]
+    pub fn with_skip(mut self) -> Self {
+        self.skip = true;
+        self
+    }
+
+    /// Restrict this rule to objects whose sibling `key` equals one of
+    /// `equals`.
+    #[must_use]
+    pub fn with_when_sibling(
+        mut self,
+        key: impl Into<String>,
+        equals: Vec<String>,
+    ) -> Self {
+        self.when_sibling = Some(Box::new(SiblingPredicate {
+            key: key.into(),
+            equals,
+        }));
         self
     }
 

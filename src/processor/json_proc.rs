@@ -21,7 +21,8 @@
 use crate::error::{Result, SanitizeError};
 use crate::processor::limits::DEFAULT_INPUT_SIZE;
 use crate::processor::{
-    build_path, edit_token, walk_tree, FileTypeProfile, Processor, Replacement, TreeNode,
+    build_path, edit_token, edit_token_with_siblings, walk_tree, FileTypeProfile, Processor,
+    Replacement, TreeNode,
 };
 use crate::store::MappingStore;
 use jiter::{Jiter, Peek};
@@ -151,7 +152,7 @@ pub(crate) fn json_value_edits(
     let mut jiter = Jiter::new(body);
     let mut edits = Vec::new();
     let peek = jiter.peek().map_err(json_err)?;
-    collect_json_edits(&mut jiter, peek, "", "", body, profile, store, &mut edits)?;
+    collect_json_edits(&mut jiter, peek, "", "", body, profile, store, &mut edits, None)?;
     if bom != 0 {
         for e in &mut edits {
             e.start += bom;
@@ -164,6 +165,23 @@ pub(crate) fn json_value_edits(
 /// Recursively walk a JSON value via `jiter`, emitting span edits for matched
 /// leaf values. `peek` is the already-peeked type of the value about to be read,
 /// and the parser is positioned at its first byte.
+/// Per-object sibling context for `when_sibling` rules: scalar members seen
+/// so far, and field decisions deferred until the whole object is parsed
+/// (the deciding sibling may come after the value in member order).
+#[derive(Default)]
+struct ObjCtx {
+    scalars: std::collections::HashMap<String, String>,
+    deferred: Vec<DeferredEdit>,
+}
+
+struct DeferredEdit {
+    key: String,
+    path: String,
+    value: String,
+    start: usize,
+    end: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_json_edits(
     jiter: &mut Jiter,
@@ -174,10 +192,13 @@ fn collect_json_edits(
     profile: &FileTypeProfile,
     store: &MappingStore,
     edits: &mut Vec<Replacement>,
+    mut obj_ctx: Option<&mut ObjCtx>,
 ) -> Result<()> {
     if peek == Peek::Object {
         // `next_object`/`next_key` return each key and leave the parser at the
         // value (the `:` is consumed). Copy the key to release the borrow.
+        let needs_ctx = profile.fields.iter().any(|r| r.when_sibling.is_some());
+        let mut ctx = ObjCtx::default();
         let mut next = jiter.next_object().map_err(json_err)?.map(str::to_owned);
         while let Some(k) = next {
             let child_path = build_path(path, &k);
@@ -191,40 +212,96 @@ fn collect_json_edits(
                 profile,
                 store,
                 edits,
+                needs_ctx.then_some(&mut ctx),
             )?;
             next = jiter.next_key().map_err(json_err)?.map(str::to_owned);
         }
+        // Resolve deferred members now that every scalar sibling is known.
+        for d in ctx.deferred {
+            if let Some(token) = edit_token_with_siblings(
+                &d.key,
+                &d.path,
+                &d.value,
+                profile,
+                store,
+                Some(&ctx.scalars),
+            )? {
+                edits.push(Replacement {
+                    start: d.start,
+                    end: d.end,
+                    value: format!("\"{token}\""),
+                });
+            }
+        }
     } else if peek == Peek::Array {
-        // Array elements are path-transparent (keep the parent key/path).
+        // Array elements are path-transparent (keep the parent key/path and
+        // the enclosing object's sibling context).
         let mut elem = jiter.next_array().map_err(json_err)?;
         while let Some(elem_peek) = elem {
-            collect_json_edits(jiter, elem_peek, key, path, content, profile, store, edits)?;
+            collect_json_edits(
+                jiter,
+                elem_peek,
+                key,
+                path,
+                content,
+                profile,
+                store,
+                edits,
+                obj_ctx.as_deref_mut(),
+            )?;
             elem = jiter.array_step().map_err(json_err)?;
         }
     } else if peek == Peek::String {
         let start = jiter.current_index();
         let s = jiter.next_str().map_err(json_err)?.to_owned();
         let end = jiter.current_index();
-        if let Some(token) = edit_token(key, path, &s, profile, store)? {
-            edits.push(Replacement {
-                start,
-                end,
-                value: format!("\"{token}\""),
-            });
-        }
+        emit_or_defer(key, path, s, start, end, profile, store, edits, obj_ctx)?;
     } else {
         // null / true / false / number — capture the exact source text.
         let start = jiter.current_index();
         jiter.next_skip().map_err(json_err)?;
         let end = jiter.current_index();
         let s = String::from_utf8_lossy(&content[start..end]).into_owned();
-        if let Some(token) = edit_token(key, path, &s, profile, store)? {
-            edits.push(Replacement {
+        emit_or_defer(key, path, s, start, end, profile, store, edits, obj_ctx)?;
+    }
+    Ok(())
+}
+
+/// Leaf handling shared by the string and scalar arms: record the member as
+/// a potential sibling, then either emit the edit immediately or — when a
+/// `when_sibling` rule pattern-matches this path — defer the decision to the
+/// enclosing object's resolution pass.
+#[allow(clippy::too_many_arguments)]
+fn emit_or_defer(
+    key: &str,
+    path: &str,
+    value: String,
+    start: usize,
+    end: usize,
+    profile: &FileTypeProfile,
+    store: &MappingStore,
+    edits: &mut Vec<Replacement>,
+    obj_ctx: Option<&mut ObjCtx>,
+) -> Result<()> {
+    if let Some(ctx) = obj_ctx {
+        ctx.scalars.insert(key.to_string(), value.clone());
+        if crate::processor::path_needs_sibling_context(path, profile) {
+            ctx.deferred.push(DeferredEdit {
+                key: key.to_string(),
+                path: path.to_string(),
+                value,
                 start,
                 end,
-                value: format!("\"{token}\""),
             });
+            return Ok(());
         }
+    }
+    if let Some(token) = edit_token(key, path, &value, profile, store)? {
+        edits.push(Replacement {
+            start,
+            end,
+            value: format!("\"{token}\""),
+        });
     }
     Ok(())
 }
@@ -300,6 +377,92 @@ mod tests {
     fn make_store() -> MappingStore {
         let gen = Arc::new(HmacGenerator::new([42u8; 32]));
         MappingStore::new(gen, None)
+    }
+
+    #[test]
+    fn when_sibling_gates_rule_in_tree_walker() {
+        let store = make_store();
+        let proc = JsonProcessor;
+        // Sibling appears AFTER the value in member order — the pre-pass
+        // must still see it.
+        let content = br#"{"params": [{"value": "grp", "key": "project_id"}, {"value": "main", "key": "branch"}]}"#;
+        let profile = FileTypeProfile::new(
+            "json",
+            vec![
+                FieldRule::new("params.value")
+                    .with_category(Category::Name)
+                    .with_when_sibling("key", vec!["project_id".into(), "namespace_id".into()]),
+                FieldRule::new("params.value")
+                    .with_category(Category::AuthToken)
+                    .with_min_length(8),
+            ],
+        )
+        .with_option("compact", "true");
+
+        let result = proc.process(content, &profile, &store).unwrap();
+        let out = String::from_utf8_lossy(&result);
+        assert!(!out.contains("\"grp\""), "conditional rule must fire: {out}");
+        assert!(
+            out.contains("\"main\""),
+            "unmet sibling falls through to min_length rule: {out}"
+        );
+        assert!(out.contains("project_id"), "sibling key preserved: {out}");
+    }
+
+    #[test]
+    fn when_sibling_gates_rule_in_span_walker() {
+        let store = make_store();
+        let content = br#"{"params": [{"value": "grp", "key": "project_id"}, {"value": "main", "key": "branch"}]}"#;
+        let profile = FileTypeProfile::new(
+            "json",
+            vec![
+                FieldRule::new("params.value")
+                    .with_category(Category::Name)
+                    .with_when_sibling("key", vec!["project_id".into()]),
+                FieldRule::new("params.value")
+                    .with_category(Category::AuthToken)
+                    .with_min_length(8),
+            ],
+        );
+        let edits = json_value_edits(content, &profile, &store).unwrap();
+        let edited = crate::processor::apply_edits(content, edits);
+        let out = String::from_utf8_lossy(&edited);
+        assert!(!out.contains("\"grp\""), "conditional rule must fire: {out}");
+        assert!(out.contains("\"main\""), "unmet sibling passes through: {out}");
+    }
+
+    #[test]
+    fn skip_rule_carves_out_field_from_glob() {
+        let store = make_store();
+        let proc = JsonProcessor;
+        let content =
+            br#"{"extra": {"correlation_id": "abc123def456", "api_key": "sk_live_secret1234"}}"#;
+        let profile = FileTypeProfile::new(
+            "json",
+            vec![
+                FieldRule::new("extra.correlation_id").with_skip(),
+                FieldRule::new("extra.*").with_category(Category::AuthToken),
+            ],
+        )
+        .with_option("compact", "true");
+
+        let result = proc.process(content, &profile, &store).unwrap();
+        let out = String::from_utf8_lossy(&result);
+        assert!(
+            out.contains("abc123def456"),
+            "skip rule must preserve the field: {out}"
+        );
+        assert!(
+            !out.contains("sk_live_secret1234"),
+            "glob still scrubs the rest: {out}"
+        );
+
+        // Same via the span walker.
+        let edits = json_value_edits(content, &profile, &store).unwrap();
+        let edited = crate::processor::apply_edits(content, edits);
+        let out = String::from_utf8_lossy(&edited);
+        assert!(out.contains("abc123def456"), "span walker skip: {out}");
+        assert!(!out.contains("sk_live_secret1234"), "span walker glob: {out}");
     }
 
     #[test]

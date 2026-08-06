@@ -241,7 +241,23 @@ pub(crate) fn edit_token(
     profile: &FileTypeProfile,
     store: &MappingStore,
 ) -> Result<Option<String>> {
-    if let Some(rule) = find_matching_rule(path, profile) {
+    edit_token_with_siblings(key, path, value, profile, store, None)
+}
+
+/// [`edit_token`] with sibling context for `when_sibling` rules — the span
+/// walkers call this at object end once every scalar member is known.
+pub(crate) fn edit_token_with_siblings(
+    key: &str,
+    path: &str,
+    value: &str,
+    profile: &FileTypeProfile,
+    store: &MappingStore,
+    siblings: Option<&std::collections::HashMap<String, String>>,
+) -> Result<Option<String>> {
+    if let Some(rule) = find_matching_rule_with_siblings(path, profile, siblings) {
+        if rule.skip {
+            return Ok(None);
+        }
         if let Some(min) = rule.min_length {
             if value.len() < min {
                 return Ok(None);
@@ -372,6 +388,9 @@ pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Vec<u8
 /// `*token*` from redacting obviously non-secret values such as `"false"`,
 /// `"0"`, or `"nil"`.
 pub(crate) fn replace_value(value: &str, rule: &FieldRule, store: &MappingStore) -> Result<String> {
+    if rule.skip {
+        return Ok(value.to_string());
+    }
     if let Some(min) = rule.min_length {
         if value.len() < min {
             return Ok(value.to_string());
@@ -603,10 +622,40 @@ pub(crate) fn find_matching_rule<'a>(
     key_path: &str,
     profile: &'a FileTypeProfile,
 ) -> Option<&'a FieldRule> {
+    find_matching_rule_with_siblings(key_path, profile, None)
+}
+
+/// Like [`find_matching_rule`], but with sibling context: a rule carrying a
+/// `when_sibling` predicate matches only when the same object's sibling field
+/// satisfies it. Without context (`None`) such rules never match and
+/// evaluation falls through to later rules in the list.
+#[must_use]
+pub(crate) fn find_matching_rule_with_siblings<'a>(
+    key_path: &str,
+    profile: &'a FileTypeProfile,
+    siblings: Option<&std::collections::HashMap<String, String>>,
+) -> Option<&'a FieldRule> {
+    profile.fields.iter().find(|rule| {
+        pattern_matches(&rule.pattern, key_path)
+            && match &rule.when_sibling {
+                None => true,
+                Some(ws) => siblings.is_some_and(|m| {
+                    m.get(&ws.key)
+                        .is_some_and(|v| ws.equals.iter().any(|e| e == v))
+                }),
+            }
+    })
+}
+
+/// Whether any rule with a `when_sibling` predicate pattern-matches this
+/// path — the signal that a span walker must defer the field's decision
+/// until the whole object's scalar members are known.
+#[must_use]
+pub(crate) fn path_needs_sibling_context(key_path: &str, profile: &FileTypeProfile) -> bool {
     profile
         .fields
         .iter()
-        .find(|rule| pattern_matches(&rule.pattern, key_path))
+        .any(|rule| rule.when_sibling.is_some() && pattern_matches(&rule.pattern, key_path))
 }
 
 // ---------------------------------------------------------------------------
@@ -722,10 +771,28 @@ pub(crate) fn walk_tree<V: TreeNode>(
             limits::DEFAULT_DEPTH
         )));
     }
+    // Sibling pre-pass: when the profile carries `when_sibling` rules,
+    // collect this object's scalar members first so those rules can be
+    // evaluated with full context (the sibling may appear after the value
+    // in member order). Values are the pre-replacement originals.
+    let mut siblings: Option<std::collections::HashMap<String, String>> = None;
+    if profile.fields.iter().any(|r| r.when_sibling.is_some()) {
+        let mut map = std::collections::HashMap::new();
+        value.for_each_map_entry(|key, v| {
+            if let Some(s) = v.as_str_mut() {
+                map.insert(key.to_string(), s.clone());
+            } else if v.is_scalar() {
+                map.insert(key.to_string(), v.scalar_to_string());
+            }
+            Ok(())
+        })?;
+        siblings = Some(map);
+    }
     value.for_each_map_entry(|key, v| {
         let path = build_path(prefix, key);
         if let Some(s) = v.as_str_mut() {
-            if let Some(rule) = find_matching_rule(&path, profile) {
+            if let Some(rule) = find_matching_rule_with_siblings(&path, profile, siblings.as_ref())
+            {
                 *s = replace_value(s, rule, store)?;
             } else if let Some(sig) = find_field_signal(key, &profile.field_name_signals) {
                 if let Some(replaced) = replace_by_signal(s, sig, store)? {
@@ -733,7 +800,8 @@ pub(crate) fn walk_tree<V: TreeNode>(
                 }
             }
         } else if v.is_scalar() {
-            if let Some(rule) = find_matching_rule(&path, profile) {
+            if let Some(rule) = find_matching_rule_with_siblings(&path, profile, siblings.as_ref())
+            {
                 let repr = v.scalar_to_string();
                 let replaced = replace_value(&repr, rule, store)?;
                 v.set_string(replaced);
