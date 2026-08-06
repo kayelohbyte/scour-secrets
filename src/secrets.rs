@@ -767,6 +767,17 @@ pub fn entries_to_patterns(entries: &[SecretEntry]) -> PatternCompileResult {
                     Some(t) => pat.with_min_entropy(t),
                     None => pat,
                 };
+                // MAC-address regexes get the hex-run guard: `\b` boundaries
+                // succeed mid-run inside colon-hex certificate fingerprints
+                // and hyphen-separated timestamps, so a standalone-MAC check
+                // needs the adjacent-run rejection.
+                let pat = if matches!(pat.category(), Category::MacAddress)
+                    && entry.kind.as_str() == "regex"
+                {
+                    pat.with_hex_run_guard()
+                } else {
+                    pat
+                };
                 patterns.push(pat);
             }
             Err(e) => errors.push((i, e)),

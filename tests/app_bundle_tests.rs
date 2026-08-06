@@ -2015,3 +2015,55 @@ fn describe_pods_uppercase_env_scrubbed() {
         "non-credential env must survive; got:\n{result}"
     );
 }
+
+/// Bare FQDNs in quoted gitlab.rb values (smtp_address, imap_server,
+/// alt_names) have no URL scheme, so the url patterns never saw them. The
+/// quoted-FQDN rule must catch them while version strings and dotted JSON
+/// keys stay untouched.
+#[test]
+fn gitlab_rb_bare_fqdns_scrubbed() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("gitlab.rb");
+    fs::write(
+        &input,
+        "gitlab_rails['smtp_address'] = 'smtp.corp-mail.internal'\n\
+         letsencrypt['alt_names'] = ['jira.gitlab-corp.net']\n\
+         gitlab_rails['gitlab_shell_ssh_port'] = 22\n\
+         # gitlab-version: '17.5.2'\n",
+    )
+    .unwrap();
+    let output = dir.path().join("gitlab-sanitized.rb");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        !result.contains("smtp.corp-mail.internal"),
+        "bare FQDN config value must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        !result.contains("jira.gitlab-corp.net"),
+        "alt_names FQDN must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        result.contains("'17.5.2'"),
+        "version string must survive; got:\n{result}"
+    );
+}

@@ -359,6 +359,13 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
             "mac_address",
             "mac_address",
         ),
+        // Cisco triplet notation (aabb.ccdd.eeff) — common in switch/router
+        // output pasted into support tickets and dmesg captures.
+        e(
+            r"\b[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\b",
+            "mac_address",
+            "mac_address_cisco",
+        ),
         e(
             r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b",
             "auth_token",

@@ -412,7 +412,7 @@ fn build_format_preserving_scanner(
 ) -> Result<StreamScanner, scour_secrets::error::SanitizeError> {
     let extra: Vec<ScanPattern> = store
         .iter_since(snapshot)
-        .filter(|(_, orig, _)| orig.len() >= MIN_DISCOVERED_LITERAL_LEN)
+        .filter(|(_, orig, _)| scour_secrets::literal_seed_acceptable(orig.as_str()))
         .filter_map(|(category, original, _)| {
             let s = original.as_str();
             // Label by category, never the value (labels appear in user-facing
@@ -505,9 +505,9 @@ pub(crate) fn save_discovered_secrets(
     let mut new_entries: Vec<SecretEntry> = store
         .iter()
         // Never persist a literal the format-preserving scanner would itself
-        // reject as too short (see MIN_DISCOVERED_LITERAL_LEN) — a 1–3 char
-        // value written here poisons every future run with false positives.
-        .filter(|(_, original, _)| original.len() >= MIN_DISCOVERED_LITERAL_LEN)
+        // reject (length floor + pure-digit shape gate) — a value written
+        // here poisons every future run with false positives.
+        .filter(|(_, original, _)| scour_secrets::literal_seed_acceptable(original.as_str()))
         // Values recorded elsewhere (the shared secrets file, when the
         // write-back is redirected to a handoff overlay) are not new.
         .filter(|(_, original, _)| !skip_patterns.is_some_and(|s| s.contains(original.as_str())))

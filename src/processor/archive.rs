@@ -794,7 +794,7 @@ impl ArchiveProcessor {
                         .store
                         .iter_since(pre_snapshot)
                         .filter(|(_, original, _)| {
-                            original.len() >= crate::scanner::MIN_DISCOVERED_LITERAL_LEN
+                            crate::scanner::literal_seed_acceptable(original.as_str())
                         })
                         .filter_map(|(category, original, _)| {
                             // Label by category, never the value (labels surface

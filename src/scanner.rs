@@ -146,6 +146,22 @@ pub const KV_LABEL_SUFFIX: &str = "_kv";
 /// persisted that the scanner itself would reject.
 pub const MIN_DISCOVERED_LITERAL_LEN: usize = 4;
 
+/// Whether a discovered structured value is safe to seed as a bundle-wide
+/// scan literal.
+///
+/// Two gates: the flat length floor ([`MIN_DISCOVERED_LITERAL_LEN`]), and a
+/// digit-shape rule — pure-digit values shorter than 5 chars are rejected
+/// even when they pass the length floor, because a 4-digit discovered value
+/// (`2026`, `8080`) collides with years, ports, and timestamp components in
+/// every other file of the bundle.
+#[must_use]
+pub fn literal_seed_acceptable(s: &str) -> bool {
+    if s.len() < MIN_DISCOVERED_LITERAL_LEN {
+        return false;
+    }
+    !(s.len() < 5 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Configuration for the streaming scanner.
 ///
 /// # Tuning Guide
@@ -279,6 +295,12 @@ pub struct ScanPattern {
     /// Always `None` for literal patterns (there is nothing to gate: the
     /// literal's entropy is fixed and already known at authoring time).
     pub min_entropy: Option<f64>,
+    /// Reject matches that sit inside a longer separator-delimited hex run
+    /// (e.g. the first six octets of a colon-hex SHA-256 certificate
+    /// fingerprint, or a hyphen-separated timestamp). Used by the MAC
+    /// patterns, whose `\b` boundaries succeed mid-run because `:` and `-`
+    /// are non-word characters.
+    pub hex_run_guard: bool,
 }
 
 impl std::fmt::Debug for ScanPattern {
@@ -292,6 +314,7 @@ impl std::fmt::Debug for ScanPattern {
             .field("max_length", &self.max_length)
             .field("word_boundary", &self.word_boundary)
             .field("min_entropy", &self.min_entropy)
+            .field("hex_run_guard", &self.hex_run_guard)
             .finish()
     }
 }
@@ -307,6 +330,7 @@ impl Clone for ScanPattern {
             max_length: self.max_length,
             word_boundary: self.word_boundary,
             min_entropy: self.min_entropy,
+            hex_run_guard: self.hex_run_guard,
         }
     }
 }
@@ -369,6 +393,7 @@ impl ScanPattern {
             // Regex authors control their own boundaries (`\b` in the pattern).
             word_boundary: false,
             min_entropy: None,
+            hex_run_guard: false,
         })
     }
 
@@ -393,6 +418,13 @@ impl ScanPattern {
     #[must_use]
     pub fn with_min_entropy(mut self, min_entropy: f64) -> Self {
         self.min_entropy = Some(min_entropy);
+        self
+    }
+
+    /// Enable the hex-run continuation guard (see [`ScanPattern::hex_run_guard`]).
+    #[must_use]
+    pub fn with_hex_run_guard(mut self) -> Self {
+        self.hex_run_guard = true;
         self
     }
 
@@ -438,6 +470,7 @@ impl ScanPattern {
             literal: Some(literal.to_owned()),
             word_boundary,
             min_entropy: None,
+            hex_run_guard: false,
         })
     }
 
@@ -475,6 +508,24 @@ fn word_bounded(window: &[u8], start: usize, end: usize) -> bool {
     let before_ok = start == 0 || !is_word(window[start - 1]);
     let after_ok = end >= window.len() || !is_word(window[end]);
     before_ok && after_ok
+}
+
+/// Whether the match at `window[start..end]` continues into a longer
+/// separator-delimited hex run on either side (`:`/`-` followed/preceded by
+/// a hex digit). A colon-hex SHA-256 certificate fingerprint contains a
+/// 6-octet prefix that satisfies the MAC pattern's `\b` boundaries (`:` is a
+/// non-word char), and hyphen-separated timestamps do the same — the run
+/// continuation is the tell that this is not a standalone MAC address.
+#[inline]
+fn hex_run_continues(window: &[u8], start: usize, end: usize) -> bool {
+    let is_sep = |b: u8| b == b':' || b == b'-';
+    if end + 1 < window.len() && is_sep(window[end]) && window[end + 1].is_ascii_hexdigit() {
+        return true;
+    }
+    if start >= 2 && is_sep(window[start - 1]) && window[start - 2].is_ascii_hexdigit() {
+        return true;
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -1405,6 +1456,11 @@ impl StreamScanner {
                 {
                     continue;
                 }
+                if self.patterns[pattern_idx].hex_run_guard
+                    && hex_run_continues(window, full.start(), full.end())
+                {
+                    continue;
+                }
                 scratch.all_matches.push(RawMatch {
                     start: full.start(),
                     end: full.end(),
@@ -2095,6 +2151,47 @@ mod tests {
         assert!(out.contains("1234567890"), "long run preserved: {out}");
         assert!(!out.contains(" 1234 "), "in-range run replaced: {out}");
         assert_eq!(output.len(), input.len(), "length preserved");
+    }
+
+    #[test]
+    fn hex_run_guard_skips_fingerprints_and_timestamps() {
+        // The first six octets of a colon-hex SHA-256 fingerprint satisfy
+        // the MAC regex (`:` is a non-word char, so `\b` succeeds mid-run);
+        // the hex-run guard must reject them, while a standalone MAC is
+        // still replaced.
+        let pat = ScanPattern::from_regex(
+            r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b",
+            Category::MacAddress,
+            "mac_address",
+        )
+        .unwrap()
+        .with_hex_run_guard();
+        let scanner = test_scanner(vec![pat]);
+
+        let fingerprint = "AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89";
+        let timestamp = "2022-08-24-03-15-59-000000";
+        let mac = "de:ad:be:ef:00:42";
+        let input = format!("fp={fingerprint} ts={timestamp} mac={mac}");
+        let (output, stats) = scanner.scan_bytes(input.as_bytes()).unwrap();
+        let out = String::from_utf8_lossy(&output);
+
+        assert!(
+            out.contains(fingerprint),
+            "fingerprint must not be mangled: {out}"
+        );
+        assert!(out.contains(timestamp), "timestamp must survive: {out}");
+        assert!(!out.contains(mac), "standalone MAC must be replaced: {out}");
+        assert_eq!(stats.matches_found, 1);
+    }
+
+    #[test]
+    fn literal_seed_acceptable_gates_short_and_pure_digit() {
+        assert!(!literal_seed_acceptable("abc"), "below length floor");
+        assert!(!literal_seed_acceptable("2026"), "4-digit year rejected");
+        assert!(!literal_seed_acceptable("8080"), "4-digit port rejected");
+        assert!(literal_seed_acceptable("12345"), "5-digit value passes");
+        assert!(literal_seed_acceptable("202a"), "mixed 4-char value passes");
+        assert!(literal_seed_acceptable("host"), "alpha 4-char value passes");
     }
 
     #[test]
