@@ -211,6 +211,14 @@ pub struct SecretEntry {
     /// `"alphanumeric"` (default), `"base64"`, `"hex"`, or `"any"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charset: Option<String>,
+
+    /// Reject regex matches whose adjacent bytes continue a `:`/`-`-separated
+    /// hex run (a colon-hex certificate fingerprint contains spans that
+    /// satisfy MAC/IPv6-shaped patterns). Applied automatically to
+    /// `mac_address` regex entries; set explicitly for other hex-shaped
+    /// patterns (e.g. an uncompressed-IPv6 regex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hex_run_guard: Option<bool>,
 }
 
 impl SecretEntry {
@@ -233,6 +241,7 @@ impl SecretEntry {
             max_length: None,
             threshold: None,
             charset: None,
+            hex_run_guard: None,
         }
     }
 
@@ -240,6 +249,14 @@ impl SecretEntry {
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Enable/disable the hex-run continuation guard (builder style).
+    /// See the `hex_run_guard` field for semantics.
+    #[must_use]
+    pub fn with_hex_run_guard(mut self, guard: bool) -> Self {
+        self.hex_run_guard = Some(guard);
         self
     }
 
@@ -770,10 +787,13 @@ pub fn entries_to_patterns(entries: &[SecretEntry]) -> PatternCompileResult {
                 // MAC-address regexes get the hex-run guard: `\b` boundaries
                 // succeed mid-run inside colon-hex certificate fingerprints
                 // and hyphen-separated timestamps, so a standalone-MAC check
-                // needs the adjacent-run rejection.
-                let pat = if matches!(pat.category(), Category::MacAddress)
-                    && entry.kind.as_str() == "regex"
-                {
+                // needs the adjacent-run rejection. Other entries opt in via
+                // the `hex_run_guard` field (an explicit `false` opts a MAC
+                // entry out).
+                let guard = entry
+                    .hex_run_guard
+                    .unwrap_or_else(|| matches!(pat.category(), Category::MacAddress));
+                let pat = if guard && entry.kind.as_str() == "regex" {
                     pat.with_hex_run_guard()
                 } else {
                     pat
@@ -1096,6 +1116,23 @@ label = "openai_key"
         // Unset bounds keep regex defaults (0 / unbounded).
         assert_eq!(patterns[1].min_length, 0);
         assert_eq!(patterns[1].max_length, usize::MAX);
+    }
+
+    #[test]
+    fn entries_to_patterns_applies_hex_run_guard() {
+        // mac_address regex entries get the guard automatically; other
+        // categories only when the entry opts in.
+        let entries = vec![
+            SecretEntry::new(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "regex", "mac_address"),
+            SecretEntry::new(r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b", "regex", "ipv6")
+                .with_hex_run_guard(true),
+            SecretEntry::new(r"\bx[0-9a-f]{8}\b", "regex", "auth_token"),
+        ];
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(patterns[0].hex_run_guard, "mac gets the guard by default");
+        assert!(patterns[1].hex_run_guard, "explicit opt-in respected");
+        assert!(!patterns[2].hex_run_guard, "other categories default off");
     }
 
     #[test]

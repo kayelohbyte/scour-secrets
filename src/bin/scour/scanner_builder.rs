@@ -276,11 +276,16 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
             "email",
         ),
         e(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "ipv4", "ipv4"),
+        // hex_run_guard: an uncompressed-IPv6 window also matches inside
+        // colon-hex certificate fingerprints (32 hex pairs), mangling their
+        // first 8 groups. The guard costs the rare bare `<full-ipv6>:port`
+        // form (bracketed `[addr]:port` is unaffected).
         e(
             r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b",
             "ipv6",
             "ipv6_full",
-        ),
+        )
+        .with_hex_run_guard(true),
         e(
             r"\b(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{0,4}\b|\b::(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4}\b",
             "ipv6",

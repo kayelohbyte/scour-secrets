@@ -489,6 +489,12 @@ fn format_digits_lp(hash: &[u8; 32], original: &str, target: usize) -> String {
 /// an address. Groups that aren't 1–3 plain digits (the detector shouldn't
 /// produce any) fall back to per-digit replacement.
 fn format_ipv4_lp(hash: &[u8; 32], original: &str, target: usize) -> String {
+    // No digits at all → nothing below would be replaced and the value would
+    // pass through verbatim (a silent non-scrub, and a cross-category
+    // collision under proptest). Hex fallback, like the other formatters.
+    if !original.bytes().any(|b| b.is_ascii_digit()) {
+        return pad_or_truncate("", target, &hex_bytes(hash));
+    }
     let mut buf = String::with_capacity(target);
     for (i, part) in original.split('.').enumerate() {
         if i > 0 {
