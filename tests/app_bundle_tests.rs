@@ -2504,3 +2504,135 @@ fn patroni_and_ntpq_fqdns_scrubbed() {
         "sysctl keys must never match the table/peer shapes; got:\n{result}"
     );
 }
+
+/// Write-back for an --app run must go to the per-app discovered.yaml
+/// overlay, leaving the bundle's secrets.yaml byte-identical — and the
+/// overlay must be loaded on the next run so discoveries still propagate.
+#[test]
+fn app_run_writes_overlay_not_bundle() {
+    let dir = tempdir().unwrap();
+    let apps_dir = dir.path().join("apps");
+    // Structured discovery source: gitlab-secrets.json values are discovered
+    // and written back.
+    let input = dir.path().join("gitlab-secrets.json");
+    fs::write(
+        &input,
+        r#"{"gitlab_rails": {"db_key_base": "overlaydiscoveredvalue123"}}"#,
+    )
+    .unwrap();
+    let output = dir.path().join("out.json");
+
+    let run = |input: &std::path::Path, output: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+            .args([
+                input.to_str().unwrap(),
+                "--app",
+                "gitlab",
+                "-o",
+                output.to_str().unwrap(),
+            ])
+            .env("SCOUR_SECRETS_LOG", "error")
+            .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+            .env("SCOUR_SECRETS_APPS_DIR", apps_dir.to_str().unwrap())
+            .output()
+            .unwrap()
+    };
+
+    let out = run(&input, &output);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Bundle file untouched: byte-identical to the shipped copy.
+    let shipped = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/apps/gitlab/secrets.yaml"
+    ))
+    .unwrap();
+    let local = fs::read(apps_dir.join("gitlab/secrets.yaml")).unwrap();
+    assert_eq!(
+        local, shipped,
+        "app secrets.yaml must never be machine-mutated"
+    );
+
+    // Overlay holds the discovery.
+    let overlay = fs::read_to_string(apps_dir.join("gitlab/discovered.yaml")).unwrap();
+    assert!(
+        overlay.contains("overlaydiscoveredvalue123"),
+        "discovered value must land in the overlay; got:\n{overlay}"
+    );
+
+    // Second run: the overlay is loaded, so a bare occurrence in an
+    // unstructured file is scrubbed.
+    let input2 = dir.path().join("notes.txt");
+    fs::write(&input2, "the key was overlaydiscoveredvalue123 here\n").unwrap();
+    let output2 = dir.path().join("notes-sanitized.txt");
+    let out = run(&input2, &output2);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let result = fs::read_to_string(&output2).unwrap();
+    assert!(
+        !result.contains("overlaydiscoveredvalue123"),
+        "overlay literal must scrub later runs; got:\n{result}"
+    );
+}
+
+/// `apps update` migrates pre-overlay discovered literals out of a polluted
+/// secrets.yaml into discovered.yaml and restores the shipped bytes.
+#[test]
+fn apps_update_migrates_discovered_literals() {
+    let dir = tempdir().unwrap();
+    let apps_dir = dir.path().join("apps");
+    let app_dir = apps_dir.join("gitlab");
+    fs::create_dir_all(&app_dir).unwrap();
+
+    let shipped_secrets = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/apps/gitlab/secrets.yaml"
+    ))
+    .unwrap();
+    let shipped_profile = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/apps/gitlab/profile.yaml"
+    ))
+    .unwrap();
+    fs::write(app_dir.join("profile.yaml"), &shipped_profile).unwrap();
+    // Simulate a pre-overlay copy: shipped rules + appended discovered entry.
+    fs::write(
+        app_dir.join("secrets.yaml"),
+        format!(
+            "{shipped_secrets}\n- pattern: legacypollutedvalue99\n  kind: literal\n  category: hostname\n  label: discovered\n"
+        ),
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args(["apps", "update", "gitlab", "--yes"])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", apps_dir.to_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let restored = fs::read_to_string(app_dir.join("secrets.yaml")).unwrap();
+    assert_eq!(
+        restored, shipped_secrets,
+        "secrets.yaml must be restored to the shipped bytes"
+    );
+    let overlay = fs::read_to_string(app_dir.join("discovered.yaml")).unwrap();
+    assert!(
+        overlay.contains("legacypollutedvalue99"),
+        "discovered entry must move to the overlay; got:\n{overlay}"
+    );
+}

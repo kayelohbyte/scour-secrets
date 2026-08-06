@@ -18,11 +18,12 @@ use std::path::{Path, PathBuf};
 // On first `--app <name>` use the bundle is materialized into the apps
 // directory (SCOUR_SECRETS_APPS_DIR, falling back to
 // ~/.config/scour-secrets/apps — XDG-compatible) and from then on the files
-// there are the single source of truth for the app: users edit them in place,
-// the structured handoff appends discovered literals to the app's
-// secrets.yaml, and `scour-secrets apps update` refreshes them from the
-// binary. User-defined apps follow the same two-file convention in the same
-// directory.
+// there are the single source of truth for the app: users edit them in place
+// and `scour-secrets apps update` refreshes them from the binary. The
+// structured handoff never mutates these files — discovered literals go to
+// the per-app `discovered.yaml` overlay (owner-only), which is loaded as an
+// additional pattern source on later runs. User-defined apps follow the same
+// two-file convention in the same directory.
 //
 // The first YAML comment line (# ...) in either file is shown as the
 // description in  `scour-secrets apps`.
@@ -485,17 +486,27 @@ fn run_apps_list() -> Result<(), (String, i32)> {
     Ok(())
 }
 
-/// True when `name` is a built-in app with a materialized local copy whose
-/// `profile.yaml` differs from the embedded one — either a newer bundle
-/// shipped with this binary, or the user customized the copy. The check is
-/// deliberately limited to `profile.yaml`: the app's `secrets.yaml` is
-/// mutated by the structured handoff on every run, so its content can never
-/// signal staleness.
-pub(crate) fn app_update_available(name: &str) -> bool {
-    let Some(entry) = BUILTIN_APPS.iter().find(|a| a.name == name) else {
+/// True when the local copy of `file` differs from the embedded bytes.
+/// A missing local file (while the app dir exists) counts as stale.
+fn app_local_file_stale(app_dir: &std::path::Path, file: &str, embedded: Option<&str>) -> bool {
+    let Some(embedded) = embedded else {
         return false;
     };
-    let Some(embedded) = entry.profile_yaml else {
+    match fs::read(app_dir.join(file)) {
+        Ok(local) => local != embedded.as_bytes(),
+        Err(_) => true,
+    }
+}
+
+/// True when `name` is a built-in app with a materialized local copy that
+/// differs from the shipped bundle — either a newer bundle shipped with this
+/// binary, or the user customized the copy. Both `profile.yaml` and
+/// `secrets.yaml` participate: neither is machine-mutated (discoveries go to
+/// the per-app `discovered.yaml` overlay), so any difference is meaningful.
+/// Copies mutated by the pre-overlay structured handoff also read as stale —
+/// `apps update` migrates their discovered entries out.
+pub(crate) fn app_update_available(name: &str) -> bool {
+    let Some(entry) = BUILTIN_APPS.iter().find(|a| a.name == name) else {
         return false;
     };
     let Some(apps_dir) = user_apps_dir() else {
@@ -505,11 +516,8 @@ pub(crate) fn app_update_available(name: &str) -> bool {
     if !app_dir.is_dir() {
         return false;
     }
-    match fs::read(app_dir.join("profile.yaml")) {
-        Ok(local) => local != embedded.as_bytes(),
-        // Local copy exists but its profile.yaml is missing: stale.
-        Err(_) => true,
-    }
+    app_local_file_stale(&app_dir, "profile.yaml", entry.profile_yaml)
+        || app_local_file_stale(&app_dir, "secrets.yaml", entry.secrets_yaml)
 }
 
 /// Canonical identity for a secrets entry: the serde round-trip of the parsed
@@ -598,13 +606,20 @@ fn run_apps_update(args: &AppsUpdateArgs) -> Result<(), (String, i32)> {
         }
 
         // profile.yaml: full replacement when it differs from the embedded one.
-        let profile_stale = app_update_available(name);
+        let profile_stale = app_local_file_stale(&app_dir, "profile.yaml", entry.profile_yaml);
 
-        // secrets.yaml: union-append shipped entries the local file lacks.
+        // secrets.yaml: discovered literals (pre-overlay structured handoff)
+        // migrate to discovered.yaml first; then shipped entries the local
+        // file lacks are appended. When the remaining local entries equal the
+        // shipped set, the shipped bytes are restored verbatim (comments
+        // included), so the staleness check goes quiet.
         // Skipped (with a warning) when the local file is encrypted.
         let secrets_path = app_dir.join("secrets.yaml");
+        let overlay_path = app_dir.join("discovered.yaml");
         let mut missing: Vec<SecretEntry> = Vec::new();
-        let mut local_entries: Vec<SecretEntry> = Vec::new();
+        let mut kept_entries: Vec<SecretEntry> = Vec::new();
+        let mut migrate: Vec<SecretEntry> = Vec::new();
+        let mut restore_shipped = false;
         let mut secrets_skipped = false;
         if let Some(shipped_yaml) = entry.secrets_yaml {
             let local_raw = fs::read(&secrets_path).unwrap_or_default();
@@ -615,7 +630,7 @@ fn run_apps_update(args: &AppsUpdateArgs) -> Result<(), (String, i32)> {
                 );
                 secrets_skipped = true;
             } else {
-                local_entries = if local_raw.is_empty() {
+                let local_entries: Vec<SecretEntry> = if local_raw.is_empty() {
                     vec![]
                 } else {
                     parse_secrets(&local_raw, None).map_err(|e| {
@@ -632,16 +647,25 @@ fn run_apps_update(args: &AppsUpdateArgs) -> Result<(), (String, i32)> {
                             1,
                         )
                     })?;
+                (migrate, kept_entries) = local_entries
+                    .into_iter()
+                    .partition(|e| e.label.as_deref() == Some("discovered"));
                 let have: std::collections::HashSet<String> =
-                    local_entries.iter().map(entry_identity).collect();
+                    kept_entries.iter().map(entry_identity).collect();
+                let shipped_ids: std::collections::HashSet<String> =
+                    shipped.iter().map(entry_identity).collect();
                 missing = shipped
                     .into_iter()
                     .filter(|e| !have.contains(&entry_identity(e)))
                     .collect();
+                // No user customization left once discoveries move out →
+                // restore the pristine shipped file.
+                restore_shipped = have.is_subset(&shipped_ids)
+                    && (!migrate.is_empty() || !missing.is_empty());
             }
         }
 
-        if !profile_stale && missing.is_empty() {
+        if !profile_stale && missing.is_empty() && migrate.is_empty() {
             println!("{name}: up to date");
             continue;
         }
@@ -659,6 +683,13 @@ fn run_apps_update(args: &AppsUpdateArgs) -> Result<(), (String, i32)> {
                     if missing.len() == 1 { "y" } else { "ies" }
                 );
             }
+            if !migrate.is_empty() {
+                println!(
+                    "{name}: would move {} discovered literal{} from secrets.yaml to discovered.yaml",
+                    migrate.len(),
+                    if migrate.len() == 1 { "" } else { "s" }
+                );
+            }
             pending += 1;
             continue;
         }
@@ -670,21 +701,69 @@ fn run_apps_update(args: &AppsUpdateArgs) -> Result<(), (String, i32)> {
                 println!("{name}: profile.yaml updated");
             }
         }
-        if !missing.is_empty() && !secrets_skipped {
-            let added = missing.len();
-            local_entries.extend(missing);
-            let serialized = serialize_secrets(&local_entries, SecretsFormat::Yaml)
-                .map_err(|e| (format!("failed to serialize secrets: {e}"), 1))?;
-            atomic_write_private(&secrets_path, &serialized).map_err(|e| {
+        if !migrate.is_empty() && !secrets_skipped {
+            // Merge migrated discoveries into the overlay (dedup by identity),
+            // owner-only like every file holding discovered values.
+            let mut overlay: Vec<SecretEntry> = match fs::read(&overlay_path) {
+                Ok(raw) if !raw.is_empty() => parse_secrets(&raw, None).map_err(|e| {
+                    (
+                        format!("failed to parse {}: {e}", overlay_path.display()),
+                        1,
+                    )
+                })?,
+                _ => vec![],
+            };
+            let have: std::collections::HashSet<String> =
+                overlay.iter().map(entry_identity).collect();
+            let moved = migrate
+                .iter()
+                .filter(|e| !have.contains(&entry_identity(e)))
+                .cloned()
+                .collect::<Vec<_>>();
+            let n = migrate.len();
+            overlay.extend(moved);
+            let serialized = serialize_secrets(&overlay, SecretsFormat::Yaml)
+                .map_err(|e| (format!("failed to serialize overlay: {e}"), 1))?;
+            atomic_write_private(&overlay_path, &serialized).map_err(|e| {
                 (
-                    format!("failed to write {}: {e}", secrets_path.display()),
+                    format!("failed to write {}: {e}", overlay_path.display()),
                     1,
                 )
             })?;
             println!(
-                "{name}: appended {added} shipped secrets entr{}",
-                if added == 1 { "y" } else { "ies" }
+                "{name}: moved {n} discovered literal{} to discovered.yaml",
+                if n == 1 { "" } else { "s" }
             );
+        }
+        if !secrets_skipped && (restore_shipped || !missing.is_empty()) {
+            if restore_shipped {
+                if let Some(yaml) = entry.secrets_yaml {
+                    atomic_write_private(&secrets_path, yaml.as_bytes()).map_err(|e| {
+                        (
+                            format!("failed to write {}: {e}", secrets_path.display()),
+                            1,
+                        )
+                    })?;
+                    println!("{name}: secrets.yaml restored to the shipped version");
+                }
+            } else {
+                // User-customized copy: keep the local entries, append what's
+                // missing (comments in the local file are not preserved here).
+                let added = missing.len();
+                kept_entries.extend(missing);
+                let serialized = serialize_secrets(&kept_entries, SecretsFormat::Yaml)
+                    .map_err(|e| (format!("failed to serialize secrets: {e}"), 1))?;
+                atomic_write_private(&secrets_path, &serialized).map_err(|e| {
+                    (
+                        format!("failed to write {}: {e}", secrets_path.display()),
+                        1,
+                    )
+                })?;
+                println!(
+                    "{name}: appended {added} shipped secrets entr{}",
+                    if added == 1 { "y" } else { "ies" }
+                );
+            }
         }
     }
 
@@ -693,7 +772,8 @@ fn run_apps_update(args: &AppsUpdateArgs) -> Result<(), (String, i32)> {
             format!(
                 "{pending} app{} pending — re-run with --yes to apply. \
                  Local customizations to profile.yaml are overwritten; \
-                 secrets.yaml entries (including discovered literals) are preserved.",
+                 user-added secrets.yaml entries are preserved and discovered \
+                 literals move to discovered.yaml.",
                 if pending == 1 { "" } else { "s" }
             ),
             1,

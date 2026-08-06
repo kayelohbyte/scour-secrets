@@ -385,8 +385,18 @@ pub(super) fn load_run_resources(
     }
 
     let mut app_profiles = vec![];
+    let mut app_literal_patterns: std::collections::HashSet<String> = Default::default();
     for app_name in &cli.app {
         let bundle = load_app_bundle(app_name).map_err(|e| (e, 1))?;
+        // Literal entries the bundle already carries are not new discoveries —
+        // they join the handoff-overlay skip set below.
+        app_literal_patterns.extend(
+            bundle
+                .secrets
+                .iter()
+                .filter(|e| e.kind == "literal")
+                .map(|e| e.pattern.clone()),
+        );
         let (app_patterns, app_errors) = entries_to_patterns(&bundle.secrets);
         if !app_errors.is_empty() {
             for (i, e) in &app_errors {
@@ -450,10 +460,11 @@ pub(super) fn load_run_resources(
     let (secrets_was_encrypted, secrets_format) = loaded_secrets
         .as_ref()
         .map_or((false, None), |ls| (ls.was_encrypted, ls.format));
-    let base_literal_patterns: std::collections::HashSet<String> = loaded_secrets
+    let mut base_literal_patterns: std::collections::HashSet<String> = loaded_secrets
         .as_ref()
         .map(|ls| ls.literal_patterns.iter().cloned().collect())
         .unwrap_or_default();
+    base_literal_patterns.extend(app_literal_patterns);
 
     Ok(RunResources {
         scanner,

@@ -219,9 +219,10 @@ fn apps_update_replaces_stale_profile() {
     );
 }
 
-/// secrets.yaml is a union update: locally added entries (e.g. discovered
-/// literals from the structured handoff) survive, and shipped entries missing
-/// locally are appended.
+/// secrets.yaml updates migrate discovered literals to the per-app
+/// discovered.yaml overlay and restore the shipped rules; user-added
+/// (non-discovered) entries survive in secrets.yaml with shipped entries
+/// appended.
 #[test]
 fn apps_update_preserves_local_secrets_and_appends_shipped() {
     let dir = tempdir().unwrap();
@@ -231,11 +232,13 @@ fn apps_update_preserves_local_secrets_and_appends_shipped() {
     );
     let secrets = dir.path().join("gitlab/secrets.yaml");
 
-    // Replace the local secrets with a single user/discovered entry, dropping
-    // every shipped one.
+    // Replace the local secrets with one discovered entry (pre-overlay
+    // handoff residue) and one genuine user customization, dropping every
+    // shipped one.
     fs::write(
         &secrets,
-        "- pattern: \"discovered-hostname.corp\"\n  kind: literal\n  category: hostname\n  label: discovered\n",
+        "- pattern: \"discovered-hostname.corp\"\n  kind: literal\n  category: hostname\n  label: discovered\n\
+         - pattern: \"user-custom-value\"\n  kind: literal\n  category: hostname\n  label: my_custom_rule\n",
     )
     .unwrap();
 
@@ -245,15 +248,26 @@ fn apps_update_preserves_local_secrets_and_appends_shipped() {
     );
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert!(stdout(&out).contains("appended"), "got: {}", stdout(&out));
+    assert!(stdout(&out).contains("moved 1"), "got: {}", stdout(&out));
 
     let content = fs::read_to_string(&secrets).unwrap();
     assert!(
-        content.contains("discovered-hostname.corp"),
-        "local entry must survive the update; got:\n{content}"
+        content.contains("user-custom-value"),
+        "user entry must survive the update; got:\n{content}"
+    );
+    assert!(
+        !content.contains("discovered-hostname.corp"),
+        "discovered entry must leave secrets.yaml; got:\n{content}"
     );
     assert!(
         content.contains("glpat-"),
         "shipped entries must be appended; got:\n{content}"
+    );
+
+    let overlay = fs::read_to_string(dir.path().join("gitlab/discovered.yaml")).unwrap();
+    assert!(
+        overlay.contains("discovered-hostname.corp"),
+        "discovered entry must move to the overlay; got:\n{overlay}"
     );
 }
 

@@ -112,19 +112,27 @@ pub(crate) fn run_sanitize(
                      (ignore if you customized it)"
                 );
             }
-            // A configured handoff file takes over the write-back instead, so
-            // the local app copy stays byte-identical to the shared bundle.
+            // Discoveries go to a per-app overlay (discovered.yaml), never
+            // into the bundle's secrets.yaml: the bundle files stay
+            // machine-immutable — the staleness check covers both files,
+            // `apps update` can refresh them cleanly, and real discovered
+            // values never land in a shareable rules file (or a repo
+            // checkout pointed at via SCOUR_SECRETS_APPS_DIR). The overlay
+            // is loaded as an additional pattern source on later runs, so
+            // cross-run consistency is unchanged. An explicit
+            // --handoff-file still takes precedence.
             if !cli.no_structured_handoff
                 && cli.app.len() == 1
                 && cli.secrets_file.is_none()
                 && cli.handoff_file.is_none()
             {
+                let overlay = secrets_path.with_file_name("discovered.yaml");
                 info!(
                     app = %app_name,
-                    path = %secrets_path.display(),
-                    "using local app secrets as write-back target"
+                    path = %overlay.display(),
+                    "using per-app discovered overlay as write-back target"
                 );
-                cli.secrets_file = Some(secrets_path);
+                cli.handoff_file = Some(overlay);
             }
         }
     }
