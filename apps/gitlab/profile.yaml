@@ -224,11 +224,14 @@
   fields:
     # Request params array ({"key": ..., "value": ...}) — values carry
     # user-submitted data (project paths, tokens, emails). The "key" member is
-    # a metadata label and is deliberately not matched.
+    # a metadata label and is deliberately not matched. min_length: 8 keeps
+    # common short CI/API vocabulary ("main", "head", "push", "tags", "blob")
+    # out of the discovered-literal store — at length 4 those words would be
+    # seeded as bundle-wide literals and rewrite themselves everywhere.
     - pattern: "params.value"
       category: auth_token
       label: rails_log_params_value
-      min_length: 4
+      min_length: 8
     - pattern: "username"
       category: name
       label: rails_log_username
@@ -241,9 +244,13 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: rails_log_meta_remote_ip
-    - pattern: "meta.caller_id"
-      category: name
-      label: rails_log_meta_caller_id
+    # meta.caller_id is a controller/worker identifier (e.g.
+    # "Projects::IssuesController#index", "PostReceive") — endpoint
+    # identification, not user data. Kept unredacted: it's high-value triage
+    # signal (which endpoint is slow/erroring) with no privacy cost.
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: rails_log_meta_client_id
     - pattern: "meta.project"
       category: name
       label: rails_log_meta_project
@@ -266,7 +273,7 @@
     - pattern: "params.value"
       category: auth_token
       label: api_log_params_value
-      min_length: 4
+      min_length: 8
     - pattern: "username"
       category: name
       label: api_log_username
@@ -279,6 +286,9 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: api_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: api_log_meta_client_id
     - pattern: "meta.project"
       category: name
       label: api_log_meta_project
@@ -288,6 +298,41 @@
     - pattern: "meta.root_namespace"
       category: name
       label: api_log_meta_root_namespace
+
+# --- GitLab Rails auth JSON log (auth_json.log) ---
+# Authentication events (Devise, LDAP, OAuth, PAT, Rack::Attack throttling).
+# Same ApplicationContext meta.* shape as the other Rails NDJSON logs.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "auth_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "username"
+      category: name
+      label: auth_log_username
+    - pattern: "remote_ip"
+      category: ipv4
+      label: auth_log_remote_ip
+    - pattern: "meta.user"
+      category: name
+      label: auth_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: auth_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: auth_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: auth_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: auth_log_meta_namespace
+    - pattern: "meta.root_namespace"
+      category: name
+      label: auth_log_meta_root_namespace
 
 # --- GitLab Rails application JSON log (application_json.log) ---
 - processor: jsonl
@@ -306,6 +351,9 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: app_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: app_log_meta_client_id
     - pattern: "meta.project"
       category: name
       label: app_log_meta_project
@@ -315,6 +363,136 @@
     - pattern: "meta.root_namespace"
       category: name
       label: app_log_meta_root_namespace
+
+# --- GitLab Rails exceptions JSON log (exceptions_json.log) ---
+# "extra" is the exception's custom-context hash (Sentry-style extra: {...})
+# and routinely carries the same params/user data an unhandled request would
+# have logged elsewhere — treat it like params.value. min_length: 8 for the
+# same short-vocabulary-collision reason as params.value.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "exceptions_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "extra.*"
+      category: auth_token
+      label: exceptions_log_extra
+      min_length: 8
+    - pattern: "meta.user"
+      category: name
+      label: exceptions_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: exceptions_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: exceptions_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: exceptions_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: exceptions_log_meta_namespace
+    - pattern: "meta.root_namespace"
+      category: name
+      label: exceptions_log_meta_root_namespace
+
+# --- GitLab Rails integrations JSON log (integrations_json.log) ---
+# "url" is the integration/webhook target — third-party webhook URLs
+# routinely embed an auth token in the path or query string.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "integrations_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "url"
+      category: url
+      label: integrations_log_url
+    - pattern: "meta.user"
+      category: name
+      label: integrations_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: integrations_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: integrations_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: integrations_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: integrations_log_meta_namespace
+
+# --- GitLab GraphQL JSON log (graphql_json.log) ---
+# "variables" carries the raw GraphQL request variables — arbitrary
+# user-submitted data, same rationale/min_length as params.value.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "graphql_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "variables.*"
+      category: auth_token
+      label: graphql_log_variables
+      min_length: 8
+    - pattern: "meta.user"
+      category: name
+      label: graphql_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: graphql_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: graphql_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: graphql_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: graphql_log_meta_namespace
+
+# --- GitLab audit JSON log (audit_json.log) ---
+# Audit events record who did what to what — author/target identity and the
+# changed field's old/new values live directly in "details".
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "audit_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "author_name"
+      category: name
+      label: audit_log_author_name
+    - pattern: "entity_path"
+      category: name
+      label: audit_log_entity_path
+    - pattern: "target_details"
+      category: name
+      label: audit_log_target_details
+    - pattern: "ip_address"
+      category: ipv4
+      label: audit_log_ip_address
+    - pattern: "details.author_name"
+      category: name
+      label: audit_log_details_author_name
+    - pattern: "details.target_details"
+      category: name
+      label: audit_log_details_target_details
+    - pattern: "details.ip_address"
+      category: ipv4
+      label: audit_log_details_ip_address
+    - pattern: "details.custom_message"
+      category: auth_token
+      label: audit_log_details_custom_message
+      min_length: 8
 
 # --- Product usage data log (product_usage_data.log) ---
 # The payload field is an opaque Snowplow event blob whose base64-encoded
@@ -361,6 +539,9 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: sidekiq_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: sidekiq_log_meta_client_id
 
 # --- GitLab Workhorse log ---
 # GitLabSOS: var/log/gitlab/gitlab-workhorse/current (extensionless runit).
@@ -407,6 +588,95 @@
     - pattern: "peer.address"
       category: ipv4
       label: gitaly_log_peer_address
+
+# --- Praefect log ---
+# Praefect is Gitaly's routing/proxy layer for HA clusters — same gRPC
+# request-logging shape as Gitaly itself.
+# GitLabSOS: var/log/gitlab/praefect/current. kubeSOS: praefect_praefect.log.
+- processor: jsonl
+  extensions: [""]
+  include:
+    - "praefect.log"
+    - "praefect_*.log"
+    - "**/praefect/current"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "grpc.request.glProjectPath"
+      category: name
+      label: praefect_log_project_path
+    - pattern: "peer.address"
+      category: ipv4
+      label: praefect_log_peer_address
+
+# --- Container registry log ---
+# Distribution/logrus JSON shape (distinct from the Rails NDJSON logs above).
+# auth.user.name is the Docker/OCI client identity from a JWT presented to
+# the registry; http.request.uri can carry a pull-through-cache auth token.
+# GitLabSOS: var/log/gitlab/registry/current. kubeSOS: registry_registry.log.
+# Field names best-effort from the public distribution/distribution log
+# schema — verify against a live capture if precision here matters.
+- processor: jsonl
+  extensions: [""]
+  include:
+    - "registry.log"
+    - "registry_*.log"
+    - "**/registry/current"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "auth.user.name"
+      category: name
+      label: registry_log_auth_user
+    - pattern: "http.request.remoteaddr"
+      category: ipv4
+      label: registry_log_remote_addr
+    - pattern: "http.request.uri"
+      category: url
+      label: registry_log_request_uri
+      min_length: 2
+
+# --- GitLab Agent Server for Kubernetes (KAS) log ---
+# KAS is a standalone Go service (not Rails) — no ApplicationContext meta.*
+# fields; remote_addr is the connecting agent/kubectl client IP.
+# GitLabSOS: var/log/gitlab/gitlab-kas/current. kubeSOS: kas_kas.log.
+# Field names best-effort — verify against a live capture if precision here
+# matters.
+- processor: jsonl
+  extensions: [""]
+  include:
+    - "gitlab-kas.log"
+    - "kas_*.log"
+    - "**/gitlab-kas/current"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "remote_addr"
+      category: ipv4
+      label: kas_log_remote_addr
+
+# --- GitLab Geo log (geo.log) ---
+# Geo secondary-site sync events — same Rails NDJSON/ApplicationContext
+# shape as the other *_json.log files.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "geo.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "meta.user"
+      category: name
+      label: geo_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: geo_log_meta_remote_ip
+    - pattern: "meta.project"
+      category: name
+      label: geo_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: geo_log_meta_namespace
 
 # --- GitLab Shell log (gitlab-shell.log / gitlab_shell.log) ---
 # originalCommand leaks group/project.git from git-upload-pack / git-receive-pack calls.

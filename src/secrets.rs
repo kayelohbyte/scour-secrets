@@ -198,6 +198,12 @@ pub struct SecretEntry {
 
     /// Shannon entropy threshold in bits per character (default: 4.5).
     /// Tokens whose entropy is at or above this value are flagged.
+    ///
+    /// Also usable on `kind: regex` entries: gates a match's capture group 1
+    /// (or the full match, if no capture group) on this same entropy floor,
+    /// restoring a per-pattern entropy requirement for regexes ported from a
+    /// tool that gated on it (e.g. a TruffleHog rule). No-op for `kind:
+    /// literal` entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<f64>,
 
@@ -753,7 +759,15 @@ pub fn entries_to_patterns(entries: &[SecretEntry]) -> PatternCompileResult {
                 // for literals, max unbounded).
                 let min = entry.min_length.unwrap_or(pat.min_length);
                 let max = entry.max_length.unwrap_or(pat.max_length);
-                patterns.push(pat.with_length_bounds(min, max));
+                let pat = pat.with_length_bounds(min, max);
+                // `threshold` also gates a `kind: regex` capture group's
+                // Shannon entropy (a no-op for literal patterns, which are
+                // matched via a separate path that never checks it).
+                let pat = match entry.threshold {
+                    Some(t) => pat.with_min_entropy(t),
+                    None => pat,
+                };
+                patterns.push(pat);
             }
             Err(e) => errors.push((i, e)),
         }
@@ -1071,6 +1085,22 @@ label = "openai_key"
         // Unset bounds keep regex defaults (0 / unbounded).
         assert_eq!(patterns[1].min_length, 0);
         assert_eq!(patterns[1].max_length, usize::MAX);
+    }
+
+    #[test]
+    fn entries_to_patterns_applies_entropy_threshold() {
+        let json = r#"[
+            {"pattern": "tok-([A-Za-z0-9]{20})", "kind": "regex", "category": "auth_token",
+             "threshold": 3.6},
+            {"pattern": "[a-z]+", "kind": "regex", "category": "custom:word"}
+        ]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert!(errors.is_empty());
+        assert_eq!(patterns.len(), 2);
+        assert_eq!(patterns[0].min_entropy, Some(3.6));
+        // Unset threshold leaves the pattern's default (no entropy gate).
+        assert_eq!(patterns[1].min_entropy, None);
     }
 
     #[test]

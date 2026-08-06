@@ -1251,3 +1251,159 @@ fn stale_local_profile_warns_on_app_run() {
         "expected staleness warning pointing at `apps update`; stderr:\n{stderr}"
     );
 }
+
+/// The Sentry DSN regex (`gitlab_sentry_key`) had no dedicated test coverage
+/// anywhere. Confirms the 32-char auth key before the `@` is redacted while
+/// the rest of the DSN URL survives (capture-group-1 partial replacement).
+#[test]
+fn sentry_dsn_key_is_scrubbed() {
+    let dir = tempdir().unwrap();
+    let key = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4";
+    let input = dir.path().join("gitlab.rb");
+    fs::write(
+        &input,
+        format!("sentry_dsn = 'https://{key}@sentry.example.com/12'\n"),
+    )
+    .unwrap();
+    let output = dir.path().join("gitlab-sanitized.rb");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            output.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = fs::read_to_string(&output).unwrap();
+    assert!(
+        !result.contains(key),
+        "Sentry DSN auth key must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        result.contains("@sentry.example.com/12"),
+        "rest of the DSN URL must survive (capture-group-1 partial replacement); got:\n{result}"
+    );
+}
+
+/// Coverage for the previously-missing GitLab log stanzas: auth_json.log,
+/// exceptions_json.log, integrations_json.log, graphql_json.log,
+/// audit_json.log, and the praefect/registry/gitlab-kas/geo runit paths.
+/// Bundled into one archive so a single run exercises every new stanza.
+#[test]
+fn new_rails_and_runit_logs_are_scrubbed() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let auth_user = "auth-user-secret";
+    let extra_secret = "sk_live_extrasecretvalue1234";
+    let webhook_url = "https://hooks.example.com/webhook?token=integrationsecrettoken123";
+    let graphql_secret = "graphqlsecretvalue1234";
+    let audit_author = "audit-author-secret";
+    let audit_message = "changed API key to sk_newsecretvalue1234";
+    let praefect_path = "secret-group/secret-praefect-project";
+    let registry_user = "registry-user-secret";
+    let registry_uri_token = "regtoken12345";
+    let geo_user = "geo-user-secret";
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "auth_json.log",
+                format!(r#"{{"username":"{auth_user}","remote_ip":"10.0.0.5"}}"#).as_bytes(),
+            ),
+            (
+                "exceptions_json.log",
+                format!(r#"{{"extra":{{"api_key":"{extra_secret}"}}}}"#).as_bytes(),
+            ),
+            (
+                "integrations_json.log",
+                format!(r#"{{"url":"{webhook_url}"}}"#).as_bytes(),
+            ),
+            (
+                "graphql_json.log",
+                format!(r#"{{"variables":{{"password":"{graphql_secret}"}}}}"#).as_bytes(),
+            ),
+            (
+                "audit_json.log",
+                format!(
+                    r#"{{"author_name":"{audit_author}","ip_address":"10.0.0.9","details":{{"custom_message":"{audit_message}"}}}}"#
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/praefect/current",
+                format!(r#"{{"grpc.request.glProjectPath":"{praefect_path}","peer.address":"10.0.0.7"}}"#).as_bytes(),
+            ),
+            (
+                "var/log/gitlab/registry/current",
+                format!(
+                    r#"{{"auth.user.name":"{registry_user}","http.request.remoteaddr":"10.0.0.8","http.request.uri":"/v2/blobs?token={registry_uri_token}"}}"#
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/gitlab-kas/current",
+                br#"{"remote_addr":"10.0.0.11"}"#,
+            ),
+            (
+                "geo.log",
+                format!(r#"{{"meta.user":"{geo_user}","meta.project":"geo-project-secret"}}"#)
+                    .as_bytes(),
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    for secret in [
+        auth_user,
+        extra_secret,
+        webhook_url,
+        graphql_secret,
+        audit_author,
+        audit_message,
+        praefect_path,
+        registry_user,
+        registry_uri_token,
+        geo_user,
+        "geo-project-secret",
+    ] {
+        assert!(
+            !result.contains(secret),
+            "expected {secret:?} to be scrubbed; got:\n{result}"
+        );
+    }
+}

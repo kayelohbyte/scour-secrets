@@ -62,6 +62,7 @@
 //!   threads to scan multiple files concurrently.
 
 use crate::category::Category;
+use crate::entropy::shannon_entropy;
 use crate::error::{Result, SanitizeError};
 use crate::store::MappingStore;
 use aho_corasick::AhoCorasick;
@@ -270,6 +271,14 @@ pub struct ScanPattern {
     /// substring-matched: a real secret embedded in a longer string must
     /// still be caught.
     word_boundary: bool,
+    /// Minimum Shannon entropy (bits/byte) a regex match's capture group 1
+    /// (or the full match, if no capture group) must have to be accepted.
+    /// `None` imposes no bound. Set from a secrets entry's `threshold` to
+    /// restore a per-pattern entropy gate — e.g. for a regex ported from a
+    /// tool whose original rule required high entropy on the matched token.
+    /// Always `None` for literal patterns (there is nothing to gate: the
+    /// literal's entropy is fixed and already known at authoring time).
+    pub min_entropy: Option<f64>,
 }
 
 impl std::fmt::Debug for ScanPattern {
@@ -282,6 +291,7 @@ impl std::fmt::Debug for ScanPattern {
             .field("min_length", &self.min_length)
             .field("max_length", &self.max_length)
             .field("word_boundary", &self.word_boundary)
+            .field("min_entropy", &self.min_entropy)
             .finish()
     }
 }
@@ -296,6 +306,7 @@ impl Clone for ScanPattern {
             min_length: self.min_length,
             max_length: self.max_length,
             word_boundary: self.word_boundary,
+            min_entropy: self.min_entropy,
         }
     }
 }
@@ -357,6 +368,7 @@ impl ScanPattern {
             max_length: usize::MAX,
             // Regex authors control their own boundaries (`\b` in the pattern).
             word_boundary: false,
+            min_entropy: None,
         })
     }
 
@@ -370,6 +382,17 @@ impl ScanPattern {
     pub fn with_length_bounds(mut self, min: usize, max: usize) -> Self {
         self.min_length = min;
         self.max_length = max;
+        self
+    }
+
+    /// Set the minimum Shannon entropy (bits/byte) a match must have to be
+    /// accepted. Used to plumb a secrets entry's `threshold` onto a compiled
+    /// regex pattern, restoring a per-pattern entropy gate. No-op for
+    /// literal patterns — call this only on patterns built via
+    /// [`from_regex`](Self::from_regex).
+    #[must_use]
+    pub fn with_min_entropy(mut self, min_entropy: f64) -> Self {
+        self.min_entropy = Some(min_entropy);
         self
     }
 
@@ -414,6 +437,7 @@ impl ScanPattern {
             max_length: usize::MAX,
             literal: Some(literal.to_owned()),
             word_boundary,
+            min_entropy: None,
         })
     }
 
@@ -1372,6 +1396,15 @@ impl StreamScanner {
                     continue;
                 }
                 let capture = cap.get(1).map(|g| (g.start(), g.end()));
+                // Drop matches whose entropy-gated span (capture group 1 if
+                // present, else the full match) falls below the pattern's
+                // configured `min_entropy` — restores a per-pattern entropy
+                // floor for patterns ported from tools that gated on it.
+                let entropy_span = capture.unwrap_or((full.start(), full.end()));
+                if self.entropy_out_of_bounds(pattern_idx, &window[entropy_span.0..entropy_span.1])
+                {
+                    continue;
+                }
                 scratch.all_matches.push(RawMatch {
                     start: full.start(),
                     end: full.end(),
@@ -1411,6 +1444,17 @@ impl StreamScanner {
     fn length_out_of_bounds(&self, idx: usize, len: usize) -> bool {
         let p = &self.patterns[idx];
         len < p.min_length || len > p.max_length
+    }
+
+    /// Whether `span`'s Shannon entropy falls below pattern `idx`'s
+    /// configured `min_entropy` and should be discarded. `None` (the
+    /// default — no `threshold` configured) never rejects a match.
+    #[inline]
+    fn entropy_out_of_bounds(&self, idx: usize, span: &[u8]) -> bool {
+        match self.patterns[idx].min_entropy {
+            Some(min_entropy) => shannon_entropy(span) < min_entropy,
+            None => false,
+        }
     }
 
     /// Adjust the commit point to avoid splitting a match across the
@@ -2051,6 +2095,59 @@ mod tests {
         assert!(out.contains("1234567890"), "long run preserved: {out}");
         assert!(!out.contains(" 1234 "), "in-range run replaced: {out}");
         assert_eq!(output.len(), input.len(), "length preserved");
+    }
+
+    #[test]
+    fn min_entropy_filters_matches() {
+        // A 20-char alphanumeric run with a 3.6 bits/byte entropy floor: a
+        // low-entropy repeated-character run matches the regex but is
+        // rejected by the entropy gate, while a high-entropy run is replaced.
+        let pat = ScanPattern::from_regex(
+            r"[A-Za-z0-9]{20}",
+            Category::Custom("num".into()),
+            "high_entropy_token",
+        )
+        .unwrap()
+        .with_min_entropy(3.6);
+        let scanner = test_scanner(vec![pat]);
+
+        let low = "a".repeat(20);
+        let high = "aB3xQ7pL9mZ2vN5kR8tY";
+        let input = format!("low={low} high={high}");
+        let (output, stats) = scanner.scan_bytes(input.as_bytes()).unwrap();
+        let out = String::from_utf8_lossy(&output);
+
+        assert_eq!(stats.matches_found, 1, "only the high-entropy run matches");
+        assert!(out.contains(&low), "low-entropy run preserved: {out}");
+        assert!(!out.contains(high), "high-entropy run replaced: {out}");
+    }
+
+    #[test]
+    fn min_entropy_gates_capture_group_not_full_match() {
+        // The prefix "tok-" is low entropy on its own, but the gate must
+        // apply to capture group 1 (the token after the prefix), not the
+        // full match — otherwise a legitimately high-entropy token would be
+        // rejected because the fixed low-entropy prefix drags the average
+        // full-match entropy down below the threshold.
+        let pat = ScanPattern::from_regex(
+            r"tok-([A-Za-z0-9]{20})",
+            Category::AuthToken,
+            "prefixed_token",
+        )
+        .unwrap()
+        .with_min_entropy(3.6);
+        let scanner = test_scanner(vec![pat]);
+
+        let input = "seen tok-aB3xQ7pL9mZ2vN5kR8tY here";
+        let (output, stats) = scanner.scan_bytes(input.as_bytes()).unwrap();
+        let out = String::from_utf8_lossy(&output);
+
+        assert_eq!(stats.matches_found, 1, "capture group entropy accepted");
+        assert!(out.contains("tok-"), "prefix preserved: {out}");
+        assert!(
+            !out.contains("aB3xQ7pL9mZ2vN5kR8tY"),
+            "capture group replaced: {out}"
+        );
     }
 
     // ---- Large input requiring many chunks ----
