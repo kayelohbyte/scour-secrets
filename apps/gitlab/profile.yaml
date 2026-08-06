@@ -910,6 +910,102 @@
       label: mailroom_log_host
       min_length: 2
 
+# --- GitLab Pages log ---
+# Pages serves customer custom domains — "host"/"pages_domain" are the whole
+# point of the product and identify customers directly.
+# GitLabSOS: var/log/gitlab/gitlab-pages/current (svlogd-prefixed logrus
+# JSON). kubeSOS: gitlab-pages_gitlab-pages.log.
+- processor: log
+  extensions: [""]
+  include:
+    - "gitlab-pages.log"
+    - "*_gitlab-pages*.log"
+    - "**/gitlab-pages/current"
+    - "**/gitlab-pages/@*"
+  fields:
+    - pattern: "host"
+      category: hostname
+      label: pages_log_host
+      min_length: 2
+    - pattern: "pages_domain"
+      category: hostname
+      label: pages_log_pages_domain
+      min_length: 2
+    - pattern: "remote_addr"
+      category: ipv4
+      label: pages_log_remote_addr
+    - pattern: "path"
+      category: url
+      label: pages_log_path
+      min_length: 2
+
+# --- Mattermost log ---
+# Mattermost logs usernames, emails in audit lines, and client IPs.
+- processor: log
+  extensions: [""]
+  include:
+    - "mattermost.log"
+    - "*_mattermost*.log"
+    - "**/mattermost/current"
+    - "**/mattermost/@*"
+  fields:
+    - pattern: "*email*"
+      category: email
+      label: mattermost_log_email
+      min_length: 4
+    - pattern: "username"
+      category: name
+      label: mattermost_log_username
+    - pattern: "user_id"
+      category: name
+      label: mattermost_log_user_id
+      min_length: 4
+    - pattern: "ip_address"
+      category: ipv4
+      label: mattermost_log_ip_address
+    - pattern: "remote_addr"
+      category: ipv4
+      label: mattermost_log_remote_addr
+
+# --- Geo log cursor (runit sibling of geo.log) ---
+- processor: log
+  extensions: [""]
+  include:
+    - "geo-logcursor.log"
+    - "*_geo-logcursor*.log"
+    - "**/geo-logcursor/current"
+    - "**/geo-logcursor/@*"
+  fields:
+    - pattern: "meta.user"
+      category: name
+      label: geo_cursor_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: geo_cursor_meta_remote_ip
+    - pattern: "meta.project"
+      category: name
+      label: geo_cursor_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: geo_cursor_meta_namespace
+
+# --- Puma runit log ---
+# svlogd-prefixed JSON status lines; stderr backtraces fall through to the
+# scanner pass. remote_addr/path only appear in request-error records.
+- processor: log
+  extensions: [""]
+  include:
+    - "**/puma/current"
+    - "**/puma/@*"
+  fields:
+    - pattern: "remote_addr"
+      category: ipv4
+      label: puma_log_remote_addr
+    - pattern: "path"
+      category: url
+      label: puma_log_path
+      min_length: 2
+
 # --- GitLab Shell log (gitlab-shell.log / gitlab_shell.log) ---
 # originalCommand leaks group/project.git from git-upload-pack / git-receive-pack calls.
 # gitlab-shell_*.log is the kubeSOS pod-log name.

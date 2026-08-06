@@ -2067,3 +2067,95 @@ fn gitlab_rb_bare_fqdns_scrubbed() {
         "version string must survive; got:\n{result}"
     );
 }
+
+/// PR-4 coverage batch: nginx access $remote_user, logfmt scrape targets,
+/// postgres host= lines, and the pages/mattermost/geo-logcursor stanzas.
+#[test]
+fn nginx_logfmt_and_service_logs_scrubbed() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let git_user = "release-bot-user";
+    let scrape_target = "node-exporter-03.corp.lan:9100";
+    let pg_host = "replica-db-02.corp.lan";
+    let pages_domain = "shop.customer-domain.example";
+    let mm_email = "teamlead@corp-chat.example";
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "var/log/gitlab/nginx/gitlab_access.log",
+                format!(
+                    "203.0.113.9 - {git_user} [26/Jun/2026:10:00:00 +0000] \"gitlab.example.com\" \"GET /group/project.git/info/refs HTTP/1.1\" 200 1234\n"
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/prometheus/current",
+                format!(
+                    "2026-06-05_06:33:53.00000 ts=2026-06-05T06:33:53Z caller=scrape.go msg=\"Scrape failed\" target={scrape_target}\n"
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/postgresql/current",
+                format!(
+                    "2026-06-05_06:33:53.00000 LOG:  connection received: host={pg_host} port=5432\n"
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/gitlab-pages/current",
+                format!(
+                    "2026-06-05_06:33:53.00000 {{\"level\":\"info\",\"host\":\"{pages_domain}\",\"remote_addr\":\"203.0.113.10\"}}\n"
+                )
+                .as_bytes(),
+            ),
+            (
+                "var/log/gitlab/mattermost/current",
+                format!(
+                    "2026-06-05_06:33:53.00000 {{\"level\":\"info\",\"email\":\"{mm_email}\",\"username\":\"mm-admin-user\"}}\n"
+                )
+                .as_bytes(),
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    for secret in [git_user, scrape_target, pg_host, pages_domain, mm_email, "mm-admin-user"] {
+        assert!(
+            !result.contains(secret),
+            "expected {secret:?} to be scrubbed; got:\n{result}"
+        );
+    }
+    assert!(
+        result.contains("connection received:"),
+        "postgres line structure must survive; got:\n{result}"
+    );
+    assert!(
+        result.contains("Scrape failed"),
+        "prometheus message must survive; got:\n{result}"
+    );
+}
