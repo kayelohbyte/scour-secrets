@@ -2387,3 +2387,120 @@ fn describe_configmaps_bodies_covered_by_scan_pass() {
         "describe structure must survive; got:\n{result}"
     );
 }
+
+/// A discovered IPv4 must also be rewritten in its dashed pod/node-name
+/// spelling (ip-10-0-5-9.ec2.internal), consistently with the dotted form.
+#[test]
+fn dashed_ip_alias_rewritten_bundle_wide() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "production_json.log",
+                br#"{"remote_ip":"10.20.30.41"}"#,
+            ),
+            (
+                "describe_pods",
+                b"Node: ip-10-20-30-41.ec2.internal\n",
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    assert!(
+        !result.contains("10.20.30.41"),
+        "dotted IP must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        !result.contains("10-20-30-41"),
+        "dashed node-name spelling must be scrubbed too; got:\n{result}"
+    );
+    assert!(
+        result.contains(".ec2.internal"),
+        "node-name suffix must survive; got:\n{result}"
+    );
+}
+
+/// patroni_members table cells and ntpq peer rows carry bare FQDNs.
+#[test]
+fn patroni_and_ntpq_fqdns_scrubbed() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "patroni_members",
+                b"+ Cluster: pg (7212) -+\n| db-01.corp.example | 10.0.5.1 | Leader |\n",
+            ),
+            (
+                "ntpq",
+                b"     remote           refid      st t when poll reach\n*ntp1.corp.example 129.6.15.28 2 u 37 64 377\n",
+            ),
+            (
+                "sysctl_a",
+                b"net.core.somaxconn = 128\nkernel.hostname = smokehost\n",
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    assert!(
+        !result.contains("db-01.corp.example"),
+        "patroni member FQDN must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        !result.contains("ntp1.corp.example"),
+        "ntpq peer FQDN must be scrubbed; got:\n{result}"
+    );
+    assert!(
+        result.contains("net.core.somaxconn = 128"),
+        "sysctl keys must never match the table/peer shapes; got:\n{result}"
+    );
+}

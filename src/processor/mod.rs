@@ -333,6 +333,19 @@ fn register_escaped_aliases(
             store.register_alias(category, v, sanitized);
         }
     }
+
+    // Dashed/underscored IPv4 forms: Kubernetes/EC2 bake IPs into pod and
+    // node names (`ip-10-0-0-5.ec2.internal`, `10-0-0-5.default.pod.…`).
+    // Register those spellings as aliases of the discovered dotted IP so the
+    // phase-2 pass rewrites them consistently (the alias target keeps the
+    // same separator shape).
+    if matches!(category, Category::IpV4) && value.contains('.') {
+        for sep in ['-', '_'] {
+            let alias = value.replace('.', &sep.to_string());
+            let target = sanitized.replace('.', &sep.to_string());
+            store.register_alias(category, &alias, &target);
+        }
+    }
 }
 
 /// A byte-range edit on the original source: replace `content[start..end]` with

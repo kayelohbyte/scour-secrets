@@ -460,7 +460,10 @@ impl ScanPattern {
             .dfa_size_limit(REGEX_DFA_SIZE_LIMIT)
             .build()
             .map_err(compile_err)?;
-        let word_boundary = matches!(category, Category::Name);
+        // Name AND Hostname literals are word-bounded: a discovered hostname
+        // `host` must rewrite the label inside `sub.host.corp` (`.` is a
+        // boundary) but never the substring inside `myhostname`.
+        let word_boundary = matches!(category, Category::Name | Category::Hostname);
         Ok(Self {
             regex,
             category,
@@ -505,6 +508,18 @@ impl ScanPattern {
 #[inline]
 fn word_bounded(window: &[u8], start: usize, end: usize) -> bool {
     let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let before_ok = start == 0 || !is_word(window[start - 1]);
+    let after_ok = end >= window.len() || !is_word(window[end]);
+    before_ok && after_ok
+}
+
+/// Hostname-literal boundaries: DNS labels cannot contain `_`, and gitlabsos
+/// bakes hostnames into `<hostname>_<timestamp>` directory names — so `_`
+/// must count as a boundary. `-` stays a word char (a hostname next to a
+/// hyphen is part of a longer hostname, not an occurrence of this one).
+#[inline]
+fn word_bounded_hostname(window: &[u8], start: usize, end: usize) -> bool {
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
     let before_ok = start == 0 || !is_word(window[start - 1]);
     let after_ok = end >= window.len() || !is_word(window[end]);
     before_ok && after_ok
@@ -1416,10 +1431,16 @@ impl StreamScanner {
                 if self.length_out_of_bounds(pattern_idx, mat.end() - mat.start()) {
                     continue;
                 }
-                if self.patterns[pattern_idx].word_boundary
-                    && !word_bounded(window, mat.start(), mat.end())
-                {
-                    continue;
+                if self.patterns[pattern_idx].word_boundary {
+                    let bounded =
+                        if matches!(self.patterns[pattern_idx].category, Category::Hostname) {
+                            word_bounded_hostname(window, mat.start(), mat.end())
+                        } else {
+                            word_bounded(window, mat.start(), mat.end())
+                        };
+                    if !bounded {
+                        continue;
+                    }
                 }
                 scratch.all_matches.push(RawMatch {
                     start: mat.start(),
@@ -2151,6 +2172,20 @@ mod tests {
         assert!(out.contains("1234567890"), "long run preserved: {out}");
         assert!(!out.contains(" 1234 "), "in-range run replaced: {out}");
         assert_eq!(output.len(), input.len(), "length preserved");
+    }
+
+    #[test]
+    fn hostname_literals_are_word_bounded() {
+        // A discovered hostname literal must not rewrite inside a longer
+        // word, but must still match next to dots/colons/slashes.
+        let pat = ScanPattern::from_literal("corp-db", Category::Hostname, "field:hostname").unwrap();
+        let scanner = test_scanner(vec![pat]);
+        let input = "host=corp-db url=https://corp-db:5432/x name=mycorp-dbx";
+        let (output, _) = scanner.scan_bytes(input.as_bytes()).unwrap();
+        let out = String::from_utf8_lossy(&output);
+        assert!(!out.contains("host=corp-db "), "bare occurrence replaced: {out}");
+        assert!(!out.contains("https://corp-db:"), "URL host replaced: {out}");
+        assert!(out.contains("mycorp-dbx"), "substring inside longer word preserved: {out}");
     }
 
     #[test]
