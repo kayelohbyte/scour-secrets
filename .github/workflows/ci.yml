@@ -74,10 +74,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Prove every feature combination compiles cleanly. Plain `cargo clippy`
-        # (not --all-targets) builds the lib plus any bin whose required-features
-        # are satisfied — so the `scour-secrets` binary is only built for `cli`, and
-        # the integration tests (which use gated types) are not compiled here.
+        # Prove every feature combination compiles cleanly — including tests and
+        # benches (--all-targets), which must gate their use of feature-bound
+        # modules and optional deps.
         features:
           - ""                    # core library only (--no-default-features)
           - "archive"
@@ -91,7 +90,12 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --no-default-features --features "${{ matrix.features }}" -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features --features "${{ matrix.features }}" -- -D warnings
+      # Run the suite for the core library so feature-gated fallbacks (e.g. the
+      # processor registry without xml/csv) stay behaviorally correct, not just
+      # compilable.
+      - if: matrix.features == ''
+        run: cargo test --no-default-features
 
   test:
     name: Test (${{ matrix.os }})

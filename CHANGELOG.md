@@ -27,6 +27,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`--strip-values` fails closed instead of silently keeping every value.**
+  The delimiter now defaults per input (`:` for YAML/JSON files or
+  `-f yaml`/`json`/`jsonl` stdin, `=` otherwise), and a non-empty input in
+  which the delimiter never occurs aborts the run rather than writing the
+  input back out with all values intact. `--strip-delimiter` still overrides.
+- **Inert secrets entries now warn instead of vanishing.** A `regex`/`literal`
+  entry whose `pattern` is empty — the typical result of a misspelled field
+  such as `value:` instead of `pattern:`, which serde ignores — now produces a
+  per-entry warning (fatal under `--strict`) instead of being silently skipped.
+- **`--deterministic` without a password source now fails with guidance.**
+  When stdin is not a terminal and no `--password-file` /
+  `SCOUR_SECRETS_PASSWORD` is available, the error names those sources and
+  what the password keys ("deterministic key" vs "secrets decryption")
+  instead of surfacing rpassword's raw "Device not configured" OS error. The
+  `-d` help text now documents the password requirement.
+- **`cargo test --no-default-features` builds and passes again.** Tests and
+  benches using feature-gated modules or optional deps (`tar`, `flate2`,
+  `zip`, `csv`, `quick-xml`) are now gated on `archive`/`structured`, the
+  processor-registry test asserts xml/csv only when `structured` is enabled,
+  and CI's feature matrix compiles all targets per combination
+  (`clippy --all-targets`) and runs the core-library suite.
+
 - **Literal patterns longer than the chunk overlap no longer leak at chunk
   boundaries.** The scanner's documented contract — "overlap should be ≥ the
   longest expected match" — was never enforced, so an occurrence of a long

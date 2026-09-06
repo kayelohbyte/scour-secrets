@@ -47,6 +47,29 @@ mod config_layer;
 mod output;
 mod resources;
 
+/// Default `--strip-values` delimiter for one input: `:` for YAML/JSON-style
+/// inputs (whose `key: value` lines contain no `=`), `=` otherwise. A file's
+/// own extension wins; the forced `--format` covers stdin and extensionless
+/// inputs, mirroring how processor dispatch treats `--format`.
+fn default_strip_delimiter(
+    path: Option<&std::path::Path>,
+    forced_format: Option<&str>,
+) -> &'static str {
+    let colon_format = |f: &str| matches!(f, "yaml" | "json" | "jsonl");
+    if let Some(ext) = path.and_then(|p| p.extension()).and_then(|e| e.to_str()) {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "yaml" | "yml" | "json" | "jsonl"
+        ) {
+            return ":";
+        }
+    }
+    if path.is_none_or(|p| p.extension().is_none()) && forced_format.is_some_and(colon_format) {
+        return ":";
+    }
+    "="
+}
+
 pub(crate) fn run_sanitize(
     cli: Cli,
     pre_resolved_password: Option<Zeroizing<String>>,
@@ -275,7 +298,7 @@ pub(crate) fn run_sanitize(
 
     if cli.strip_values {
         for target in &input_targets {
-            let (content, output_path) = match target {
+            let (content, output_path, label, default_delim) = match target {
                 InputTarget::Stdin { output } => {
                     let mut buf = Vec::new();
                     io::stdin()
@@ -284,16 +307,39 @@ pub(crate) fn run_sanitize(
                     (
                         String::from_utf8_lossy(&buf).into_owned(),
                         output.as_deref(),
+                        "stdin".to_string(),
+                        default_strip_delimiter(None, cli.format.as_deref()),
                     )
                 }
                 InputTarget::File { input, output } => {
                     let text = fs::read_to_string(input)
                         .map_err(|e| (format!("failed to read {}: {e}", input.display()), 1))?;
-                    (text, Some(output.as_path()))
+                    (
+                        text,
+                        Some(output.as_path()),
+                        input.display().to_string(),
+                        default_strip_delimiter(Some(input), cli.format.as_deref()),
+                    )
                 }
             };
-            let stripped =
-                strip_values_from_text(&content, &cli.strip_delimiter, &cli.strip_comment_prefix);
+            let delim = cli.strip_delimiter.as_deref().unwrap_or(default_delim);
+            // Fail closed: emitting the input unchanged would hand every value
+            // to whatever the "stripped" template gets pasted into.
+            let has_content = content.lines().any(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with(cli.strip_comment_prefix.as_str())
+            });
+            if has_content && !content.lines().any(|l| l.contains(delim)) {
+                return Err((
+                    format!(
+                        "--strip-values found no {delim:?} delimiter in {label} — the output \
+                         would keep every value unchanged. Pass --strip-delimiter matching \
+                         the input's key/value syntax (e.g. --strip-delimiter ':' for YAML)."
+                    ),
+                    1,
+                ));
+            }
+            let stripped = strip_values_from_text(&content, delim, &cli.strip_comment_prefix);
             write_output(output_path, stripped.as_bytes()).map_err(|e| (e, 1))?;
         }
         return Ok(());

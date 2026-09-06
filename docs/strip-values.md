@@ -76,4 +76,9 @@ let output = strip_values_from_text(input, "=", "#");
 ## CLI
 
 The `--strip-values` flag exposes this function directly on key-value
-format files. See the [CLI reference](cli-reference.md) for usage.
+format files. The delimiter defaults per input — `:` for YAML/JSON inputs
+(`.yaml`/`.yml`/`.json`/`.jsonl` extensions, or `-f yaml`/`json`/`jsonl` on
+stdin), `=` for everything else — and `--strip-delimiter` overrides it. If the
+delimiter never occurs in a non-empty input, the run aborts instead of writing
+the input back out with every value intact. See the
+[CLI reference](cli-reference.md) for usage.

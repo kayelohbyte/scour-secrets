@@ -91,7 +91,7 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         context_case_sensitive: false,
         max_match_locations: 0,
         strip_values: false,
-        strip_delimiter: "=".to_string(),
+        strip_delimiter: None,
         strip_comment_prefix: "#".to_string(),
         llm: None,
         llm_endpoint: None,

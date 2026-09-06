@@ -140,6 +140,10 @@ pub(crate) struct Cli {
     pub(crate) strict: bool,
 
     /// HMAC-deterministic replacements — identical inputs produce identical outputs across runs.
+    ///
+    /// Requires a key password (the HMAC key is derived from it via Argon2id over the
+    /// seed salt): supply it with `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`;
+    /// interactive runs prompt for it.
     #[arg(short = 'd', long)]
     pub(crate) deterministic: bool,
 
@@ -291,14 +295,12 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) strip_values: bool,
 
-    /// Key-value delimiter used by `--strip-values` (default: `=`).
-    #[arg(
-        long,
-        value_name = "DELIM",
-        default_value = "=",
-        requires = "strip_values"
-    )]
-    pub(crate) strip_delimiter: String,
+    /// Key-value delimiter used by `--strip-values`. Defaults per input: `:` for
+    /// YAML/JSON files (`.yaml`/`.yml`/`.json`/`.jsonl`, or `-f yaml`/`json`/`jsonl`),
+    /// `=` otherwise. The run aborts if the delimiter never occurs in the input —
+    /// stripping nothing would emit every value unchanged.
+    #[arg(long, value_name = "DELIM", requires = "strip_values")]
+    pub(crate) strip_delimiter: Option<String>,
 
     /// Comment-line prefix used by `--strip-values` (default: `#`).
     #[arg(
@@ -406,7 +408,7 @@ impl Default for Cli {
             context_case_sensitive: false,
             max_match_locations: 500,
             strip_values: false,
-            strip_delimiter: "=".to_string(),
+            strip_delimiter: None,
             strip_comment_prefix: "#".to_string(),
             llm: None,
             llm_endpoint: None,

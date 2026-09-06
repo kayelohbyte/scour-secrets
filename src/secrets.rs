@@ -759,11 +759,24 @@ pub fn entries_to_patterns(entries: &[SecretEntry]) -> PatternCompileResult {
     let mut errors = Vec::new();
 
     for (i, entry) in entries.iter().enumerate() {
-        if entry.kind == "allow"
-            || entry.kind == "entropy"
-            || entry.kind == "field-name"
-            || entry.pattern.is_empty()
-        {
+        if entry.kind == "allow" || entry.kind == "entropy" || entry.kind == "field-name" {
+            continue;
+        }
+        if entry.pattern.is_empty() {
+            // Never skip silently: an empty pattern can never match, and the
+            // usual cause is a misspelled field (serde ignores unknown fields,
+            // so `value:` instead of `pattern:` leaves `pattern` empty).
+            let hint = if entry.values.is_empty() {
+                "check the field names — the matched text goes in `pattern`"
+            } else {
+                "`values` only applies to `kind: allow` entries; the matched text goes in `pattern`"
+            };
+            errors.push((
+                i,
+                SanitizeError::InvalidConfig(format!(
+                    "entry has an empty `pattern` and will never match — {hint}"
+                )),
+            ));
             continue;
         }
         let category = parse_category(&entry.category);
@@ -1219,6 +1232,53 @@ label = "openai_key"
         assert!(patterns.is_empty());
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].0, 0);
+    }
+
+    #[test]
+    fn entries_to_patterns_empty_pattern_warns_not_silent() {
+        // A misspelled field (`value:` instead of `pattern:`) is ignored by
+        // serde and leaves `pattern` empty — that must surface as a warning.
+        let json = r#"[{"value": "hunter2", "kind": "literal", "category": "password"}]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert!(patterns.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].1.to_string().contains("never match"),
+            "warning should explain the entry is inert: {}",
+            errors[0].1
+        );
+        // The warning must not echo the misplaced secret text (rule: secrets
+        // never appear in logs or errors).
+        assert!(!errors[0].1.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn entries_to_patterns_values_on_literal_warns() {
+        // `values` only applies to `kind: allow`; a literal using it matches
+        // nothing and must warn rather than silently compile to no patterns.
+        let json = r#"[{"values": ["hunter2"], "kind": "literal", "category": "password"}]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert!(patterns.is_empty());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].1.to_string().contains("kind: allow"));
+        assert!(!errors[0].1.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn entries_to_patterns_allow_entropy_field_name_skip_silently() {
+        // Structural kinds legitimately omit `pattern` (e.g. allow via
+        // `values`) — they are handled elsewhere and must not warn here.
+        let json = r#"[
+            {"kind": "allow", "values": ["localhost"]},
+            {"kind": "entropy", "category": "auth_token", "threshold": 4.5},
+            {"kind": "field-name", "pattern": "passwd"}
+        ]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert!(patterns.is_empty());
+        assert!(errors.is_empty());
     }
 
     // ---- Encrypt / Decrypt round-trip ----

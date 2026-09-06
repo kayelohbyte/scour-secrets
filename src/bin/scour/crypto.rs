@@ -49,6 +49,16 @@ pub(crate) fn resolve_password(
         }
     }
 
+    // Fail with guidance rather than letting rpassword surface a raw OS error
+    // (e.g. "Device not configured") when there is no terminal to prompt on.
+    if !io::stdin().is_terminal() {
+        return Err(format!(
+            "a {interactive_label} password is required and no interactive terminal \
+             is available to prompt for it. Supply it via --password-file or the \
+             SCOUR_SECRETS_PASSWORD environment variable."
+        ));
+    }
+
     prompt_password(interactive_label)
 }
 
@@ -133,7 +143,14 @@ pub(crate) fn prompt_password(label: &str) -> Result<Zeroizing<String>, String> 
 
 /// Resolve password for the default sanitize mode.
 pub(crate) fn resolve_sanitize_password(cli: &Cli) -> Result<Zeroizing<String>, String> {
-    resolve_password(cli.password, &cli.password_file, "secrets decryption")
+    // The same password decrypts an encrypted secrets file and keys the
+    // deterministic HMAC generator; label the ask by what triggered it.
+    let label = if cli.encrypted_secrets {
+        "secrets decryption"
+    } else {
+        "deterministic key"
+    };
+    resolve_password(cli.password, &cli.password_file, label)
 }
 
 pub(crate) fn run_encrypt(args: &EncryptArgs) -> Result<(), (String, i32)> {

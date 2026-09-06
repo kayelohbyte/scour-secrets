@@ -103,6 +103,8 @@ harness = false
 [[bench]]
 name = "streaming_bench"
 harness = false
+# Builds fixture tar.gz archives with the optional `tar`/`flate2` deps.
+required-features = ["archive"]
 
 [[bin]]
 name = "scour-secrets"

@@ -1,5 +1,8 @@
 //! Integration tests for the `--app` flag in the main sanitize flow and `--no-structured-handoff`.
 
+// Fixture tarballs are built with the optional `tar`/`flate2` deps.
+#![cfg(feature = "archive")]
+
 use std::fs;
 use std::process::{Command, Stdio};
 use tempfile::tempdir;

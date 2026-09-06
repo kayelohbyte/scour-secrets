@@ -214,8 +214,17 @@ mod tests {
         let reg = ProcessorRegistry::with_builtins();
         assert!(!reg.is_empty());
         let names = reg.names();
-        for expected in &["json", "yaml", "xml", "csv", "toml", "jsonl"] {
+        for expected in &["json", "yaml", "toml", "jsonl"] {
             assert!(names.contains(expected), "missing processor: {expected}");
+        }
+        // xml/csv processors ship behind the `structured` feature.
+        #[cfg(feature = "structured")]
+        for expected in &["xml", "csv"] {
+            assert!(names.contains(expected), "missing processor: {expected}");
+        }
+        #[cfg(not(feature = "structured"))]
+        for absent in &["xml", "csv"] {
+            assert!(!names.contains(absent), "unexpected processor: {absent}");
         }
     }
 

@@ -289,6 +289,7 @@ fn r4_yaml_size_limit_rejects_large_input() {
 // R-5: XML depth limit
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "structured")]
 #[test]
 fn r5_xml_depth_limit_rejects_deep_nesting() {
     use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};

@@ -12,6 +12,8 @@
 //! - Secrets from memory (decrypted patterns via ScanPattern)
 //! - Format auto-detection
 
+#![cfg(feature = "archive")]
+
 use scour_secrets::category::Category;
 use scour_secrets::generator::HmacGenerator;
 use scour_secrets::processor::archive::{ArchiveFilter, ArchiveFormat, ArchiveProcessor};
