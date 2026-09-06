@@ -384,24 +384,33 @@ impl Replacement {
 }
 
 /// Apply non-overlapping byte-range `edits` to `content`, returning the edited
-/// bytes. Edits are applied in ascending start order; any edit that overlaps a
-/// previous one or falls outside `content` is skipped defensively (a correct
-/// processor never emits such edits).
-#[must_use]
-pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Vec<u8> {
+/// bytes. Edits are applied in ascending start order. A correct processor
+/// never emits an overlapping or out-of-range edit; if one appears anyway it
+/// is a processor bug, and skipping it would silently leave that match
+/// unredacted in the output — so this fails instead. Callers treat the error
+/// like any span-pass failure: strict mode fails the run, otherwise the file
+/// falls back to the literal pass + scanner (which still redacts).
+pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Result<Vec<u8>> {
     edits.sort_by_key(|e| e.start);
     let mut out = Vec::with_capacity(content.len());
     let mut pos = 0usize;
     for e in edits {
         if e.start < pos || e.end > content.len() || e.start > e.end {
-            continue;
+            // Offsets only — never the surrounding content or edit value.
+            return Err(SanitizeError::InvalidSpanEdits(format!(
+                "edit span {}..{} conflicts with previous edit end {pos} \
+                 (content length {})",
+                e.start,
+                e.end,
+                content.len()
+            )));
         }
         out.extend_from_slice(&content[pos..e.start]);
         out.extend_from_slice(e.value.as_bytes());
         pos = e.end;
     }
     out.extend_from_slice(&content[pos..]);
-    out
+    Ok(out)
 }
 
 /// Replace a value through the mapping store using a field rule's category.
@@ -879,6 +888,37 @@ pub(crate) fn walk_tree<V: TreeNode>(
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod apply_edits_tests {
+    use super::{apply_edits, Replacement};
+
+    #[test]
+    fn valid_edits_apply_in_order() {
+        let content = b"aaa bbb ccc";
+        let edits = vec![Replacement::new(4, 7, "X"), Replacement::new(0, 3, "Y")];
+        let out = apply_edits(content, edits).unwrap();
+        assert_eq!(out, b"Y X ccc");
+    }
+
+    #[test]
+    fn invalid_edits_error_instead_of_silently_dropping() {
+        // Regression: overlapping / out-of-range edits used to be skipped
+        // with `continue`, silently leaving the matched secret in the output.
+        let content = b"0123456789";
+        for bad in [
+            vec![Replacement::new(0, 5, "A"), Replacement::new(3, 8, "B")], // overlap
+            vec![Replacement::new(4, 20, "A")],                             // past end
+            vec![Replacement::new(6, 2, "A")],                              // inverted
+        ] {
+            let err = apply_edits(content, bad).expect_err("invalid edit must error");
+            assert!(
+                err.to_string().contains("span"),
+                "expected span-edit error, got: {err}"
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

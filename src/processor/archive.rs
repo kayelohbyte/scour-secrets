@@ -618,13 +618,13 @@ impl ArchiveProcessor {
 
     /// Run the entropy pass over an entry's sanitized bytes, merging label
     /// counts into `scan_stats`. No-op (no copy) when unconfigured.
-    fn apply_entropy(&self, bytes: Vec<u8>, scan_stats: &mut ScanStats) -> Vec<u8> {
+    fn apply_entropy(&self, bytes: Vec<u8>, scan_stats: &mut ScanStats) -> Result<Vec<u8>> {
         if self.entropy_configs.is_empty() {
-            return bytes;
+            return Ok(bytes);
         }
-        let (out, counts) = entropy_scan_bytes(&bytes, &self.entropy_configs, &self.store);
+        let (out, counts) = entropy_scan_bytes(&bytes, &self.entropy_configs, &self.store)?;
         merge_entropy_counts(scan_stats, counts);
-        out
+        Ok(out)
     }
 
     fn emit_entry_bytes(&self, name: &str, bytes: &[u8]) {
@@ -808,7 +808,7 @@ impl ArchiveProcessor {
                     } else {
                         self.scanner.for_structured_pass(extra)?.scan_bytes(&base)?
                     };
-                    let output = self.apply_entropy(output, &mut scan_stats);
+                    let output = self.apply_entropy(output, &mut scan_stats)?;
                     stats.structured_hits += 1;
                     stats.total_output_bytes += output.len() as u64;
                     stats.file_methods.insert(
@@ -827,7 +827,7 @@ impl ArchiveProcessor {
                 // Processor didn't match or failed — fall back to
                 // scanner with the already-buffered content.
                 let (output, mut scan_stats) = self.scanner.scan_bytes(&content)?;
-                let output = self.apply_entropy(output, &mut scan_stats);
+                let output = self.apply_entropy(output, &mut scan_stats)?;
                 stats.scanner_fallback += 1;
                 stats.total_output_bytes += output.len() as u64;
                 stats
@@ -988,7 +988,7 @@ impl ArchiveProcessor {
     ) -> Result<()> {
         let content = read_bounded(reader, STRUCTURED_ENTRY_SIZE, filename)?;
         let (output, mut scan_stats) = self.scanner.scan_bytes(&content)?;
-        let output = self.apply_entropy(output, &mut scan_stats);
+        let output = self.apply_entropy(output, &mut scan_stats)?;
         stats.scanner_fallback += 1;
         stats.total_input_bytes += content.len() as u64;
         stats.total_output_bytes += output.len() as u64;

@@ -413,7 +413,8 @@ mod tests {
 
     #[test]
     fn scan_bytes_empty_input_returns_empty() {
-        let (out, counts) = entropy_scan_bytes(b"", &[EntropyConfig::default()], &test_store());
+        let (out, counts) =
+            entropy_scan_bytes(b"", &[EntropyConfig::default()], &test_store()).unwrap();
         assert!(out.is_empty());
         assert!(counts.is_empty());
     }
@@ -421,7 +422,7 @@ mod tests {
     #[test]
     fn scan_bytes_empty_configs_passthrough() {
         let input = b"AKIAIOSFODNN7EXAMPLE";
-        let (out, counts) = entropy_scan_bytes(input, &[], &test_store());
+        let (out, counts) = entropy_scan_bytes(input, &[], &test_store()).unwrap();
         assert_eq!(out, input);
         assert!(counts.is_empty());
     }
@@ -433,7 +434,7 @@ mod tests {
             ..EntropyConfig::default()
         };
         let input = b"AKIAIOSFODNN7EXAMPLE";
-        let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store());
+        let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();
         assert_eq!(out, input);
         assert!(counts.is_empty());
     }
@@ -448,7 +449,7 @@ mod tests {
         };
         // 20-char mixed-case+digit token with decent Shannon entropy
         let input = b"token=AKIAIOSFODNN7EXAMPLE end";
-        let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store());
+        let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();
         let s = String::from_utf8_lossy(&out);
         assert!(
             !s.contains("AKIAIOSFODNN7EXAMPLE"),
@@ -464,7 +465,7 @@ mod tests {
             ..EntropyConfig::default()
         };
         let input = b"key=value foo bar\n";
-        let (out, _) = entropy_scan_bytes(input, &[cfg], &test_store());
+        let (out, _) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();
         assert_eq!(out, input);
     }
 
@@ -479,7 +480,7 @@ mod tests {
         };
         // AKIAIOSFODNN7EXAMPLE contains non-hex chars (G, H, etc.)
         let input = b"AKIAIOSFODNN7EXAMPLE";
-        let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store());
+        let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();
         assert_eq!(
             out, input,
             "non-hex token should not be replaced by hex config"

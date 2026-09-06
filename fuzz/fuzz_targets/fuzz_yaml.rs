@@ -41,4 +41,21 @@ fuzz_target!(|data: &[u8]| {
     // Span-based edit path (saphyr event walk → span edits → apply_edits).
     let registry = ProcessorRegistry::with_builtins();
     let _ = registry.process_to_edits(data, &profile, &store);
+
+    // Leak oracle: YAML 1.2 is a JSON superset, so a JSON-escaped document
+    // is always a valid YAML doc with the canary in a `*.secret`-matched
+    // field and the fuzzer bytes as a sibling string value.
+    if !scour_secrets_fuzz::data_contains_canary(data) {
+        let junk = serde_json::to_string(&String::from_utf8_lossy(data)).unwrap();
+        let doc = format!(
+            r#"{{"a": {{"secret": "{}"}}, "junk": {junk}}}"#,
+            scour_secrets_fuzz::CANARY
+        );
+        if let Ok(output) = processor.process(doc.as_bytes(), &profile, &store) {
+            scour_secrets_fuzz::assert_no_canary(&output, "YAML process");
+        }
+        if let Ok(Some((output, _))) = registry.process_to_edits(doc.as_bytes(), &profile, &store) {
+            scour_secrets_fuzz::assert_no_canary(&output, "YAML span-edit");
+        }
+    }
 });

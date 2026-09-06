@@ -267,6 +267,12 @@ pub(crate) fn glob_matches(pattern: &str, value: &str) -> bool {
     // For multiple wildcards, verify inner segments appear in order.
     let mut pos = parts[0].len();
     let end = value.len().saturating_sub(parts[n - 1].len());
+    // Guard against overlap, mirroring the single-`*` branch above: for a
+    // value shorter than prefix + suffix combined, `pos..end` would be an
+    // inverted range (e.g. "x*a*x" against "x").
+    if pos > end {
+        return false;
+    }
     for part in &parts[1..n - 1] {
         if part.is_empty() {
             continue;
@@ -447,6 +453,19 @@ mod tests {
         assert!(!m.is_allowed("b"));
         assert!(m.is_allowed("ab"));
         assert!(m.is_allowed("aXb"));
+    }
+
+    #[test]
+    fn glob_multi_wildcard_overlap_rejected_no_panic() {
+        // Regression: "x*a*x" against "x" satisfies the prefix and suffix
+        // checks but the value is shorter than prefix + suffix combined;
+        // the inner-segment scan used to slice value[1..0] and panic.
+        let m = matcher(&["x*a*x"]);
+        assert!(!m.is_allowed("x"));
+        assert!(!m.is_allowed("xx"));
+        assert!(m.is_allowed("xax")); // both stars match empty
+        assert!(m.is_allowed("xaxx"));
+        assert!(m.is_allowed("x-a-x"));
     }
 
     #[test]

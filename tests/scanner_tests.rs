@@ -654,3 +654,29 @@ fn capacity_not_exceeded_for_repeated_secrets() {
     assert_eq!(stats.matches_found, 6);
     assert_eq!(store.len(), 2);
 }
+
+/// Fuzz-oracle reproduction: a literal ending exactly at the first
+/// chunk-window edge must still be replaced.
+#[test]
+fn literal_ending_at_window_edge_is_replaced() {
+    use scour_secrets::{
+        Category, HmacGenerator, MappingStore, ScanConfig, ScanPattern, StreamScanner,
+    };
+    use std::sync::Arc;
+
+    let canary = "CANARYfz9q3v8s1LEAKORACLE77";
+    for pre in 0..80 {
+        let mut stream = vec![b'x'; pre];
+        stream.extend_from_slice(canary.as_bytes());
+        stream.extend(vec![b'y'; 37]);
+        let p = ScanPattern::from_literal(canary, Category::AuthToken, "canary").unwrap();
+        let gen = Arc::new(HmacGenerator::new([7u8; 32]));
+        let store = Arc::new(MappingStore::new(gen, Some(1000)));
+        let scanner = StreamScanner::new(vec![p], store, ScanConfig::new(64, 16)).unwrap();
+        let (out, _) = scanner.scan_bytes(&stream).unwrap();
+        assert!(
+            !out.windows(canary.len()).any(|w| w == canary.as_bytes()),
+            "canary leaked at pre={pre}"
+        );
+    }
+}

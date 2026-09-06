@@ -121,7 +121,8 @@ All behavioral changes require tests. The bar is:
 - New category or formatter → property test for length preservation + at
   least one round-trip integration test.
 - New structured processor → correctness tests + a size-limit fallback test.
-- New CLI flag → a test in the CLI smoke-test block in `src/bin/sanitize.rs`.
+- New CLI flag → a test in the CLI test block in `src/bin/scour/main.rs` or a
+  CLI integration test under `tests/`.
 - Security-relevant change → regression test in `tests/audit_fix_tests.rs`.
 
 The test suite runs in CI on every PR. A PR that adds behavior without tests

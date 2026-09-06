@@ -7,7 +7,7 @@ use tracing::{info, warn};
 
 use scour_secrets::ArchiveFormat;
 
-use crate::apps::{builtin_app_names, user_apps_dir, BUILTIN_APPS};
+use crate::apps::{builtin_app_names, user_apps_dir, validate_app_name, BUILTIN_APPS};
 use crate::cli_args::Cli;
 use crate::scanner_builder::build_scan_config;
 
@@ -793,6 +793,12 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
     }
 
     for app in &cli.app {
+        // Reject path separators and anything else outside [A-Za-z0-9_-]
+        // before the name is ever joined onto the apps directory: `--app`
+        // (also settable from a repo-local .scour-secrets.yaml) must not be
+        // able to read rules from — or write the discovered-secrets overlay
+        // to — an arbitrary path via `../` traversal.
+        validate_app_name(app)?;
         let is_builtin = BUILTIN_APPS.iter().any(|a| a.name == app.as_str());
         let is_user = user_apps_dir()
             .map(|d| d.join(app).is_dir())

@@ -38,4 +38,20 @@ fuzz_target!(|data: &[u8]| {
     if processor.can_handle(data, &profile) {
         let _ = processor.process(data, &profile, &store);
     }
+
+    // Leak oracle: canary under a `*.password`-matched key, fuzzer bytes
+    // flattened onto one line as a sibling value (INI values are line-bound).
+    if !scour_secrets_fuzz::data_contains_canary(data) {
+        let junk: String = String::from_utf8_lossy(data)
+            .chars()
+            .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+            .collect();
+        let doc = format!(
+            "[a]\npassword={}\njunk={junk}\n",
+            scour_secrets_fuzz::CANARY
+        );
+        if let Ok(output) = processor.process(doc.as_bytes(), &profile, &store) {
+            scour_secrets_fuzz::assert_no_canary(&output, "INI process");
+        }
+    }
 });

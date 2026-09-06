@@ -1820,8 +1820,7 @@ fn rotated_logs_hit_live_stanzas() {
     let mut gz_body = Vec::new();
     {
         use std::io::Write;
-        let mut enc =
-            flate2::write::GzEncoder::new(&mut gz_body, flate2::Compression::fast());
+        let mut enc = flate2::write::GzEncoder::new(&mut gz_body, flate2::Compression::fast());
         enc.write_all(format!(r#"{{"username":"{user2}"}}"#).as_bytes())
             .unwrap();
         enc.finish().unwrap();
@@ -2144,7 +2143,14 @@ fn nginx_logfmt_and_service_logs_scrubbed() {
     );
 
     let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
-    for secret in [git_user, scrape_target, pg_host, pages_domain, mm_email, "mm-admin-user"] {
+    for secret in [
+        git_user,
+        scrape_target,
+        pg_host,
+        pages_domain,
+        mm_email,
+        "mm-admin-user",
+    ] {
         assert!(
             !result.contains(secret),
             "expected {secret:?} to be scrubbed; got:\n{result}"
@@ -2400,14 +2406,8 @@ fn dashed_ip_alias_rewritten_bundle_wide() {
     write_targz(
         &archive,
         &[
-            (
-                "production_json.log",
-                br#"{"remote_ip":"10.20.30.41"}"#,
-            ),
-            (
-                "describe_pods",
-                b"Node: ip-10-20-30-41.ec2.internal\n",
-            ),
+            ("production_json.log", br#"{"remote_ip":"10.20.30.41"}"#),
+            ("describe_pods", b"Node: ip-10-20-30-41.ec2.internal\n"),
         ],
     );
 
@@ -2502,6 +2502,56 @@ fn patroni_and_ntpq_fqdns_scrubbed() {
     assert!(
         result.contains("net.core.somaxconn = 128"),
         "sysctl keys must never match the table/peer shapes; got:\n{result}"
+    );
+}
+
+/// Multi-app runs have no overlay target, so dropped discoveries must be
+/// surfaced with a warning pointing at --handoff-file — and stay quiet once
+/// a handoff file is given.
+#[test]
+fn multi_app_without_handoff_warns_about_dropped_discoveries() {
+    let dir = tempdir().unwrap();
+    let apps_dir = dir.path().join("apps");
+    let input = dir.path().join("in.txt");
+    fs::write(&input, "hello test@example.com\n").unwrap();
+    let output = dir.path().join("out.txt");
+
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            input.to_str().unwrap(),
+            "--app",
+            "gitlab,nginx",
+            "-o",
+            output.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+            .args(&args)
+            .env("SCOUR_SECRETS_LOG", "warn")
+            .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+            .env("SCOUR_SECRETS_APPS_DIR", apps_dir.to_str().unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    let stderr = run(&[]);
+    assert!(
+        stderr.contains("will not be persisted"),
+        "multi-app run without a write-back target must warn; stderr:\n{stderr}"
+    );
+
+    let _ = fs::remove_file(&output);
+    let handoff = dir.path().join("handoff.yaml");
+    let stderr = run(&["--handoff-file", handoff.to_str().unwrap()]);
+    assert!(
+        !stderr.contains("will not be persisted"),
+        "warning must not fire when --handoff-file is given; stderr:\n{stderr}"
     );
 }
 

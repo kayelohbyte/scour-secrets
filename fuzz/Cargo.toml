@@ -10,6 +10,10 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 scour-secrets = { path = "..", package = "scour-secrets" }
+# Used by the leak oracles: serde_json builds correctly-escaped canary
+# documents; tar builds valid archives around fuzzer-controlled entry bytes.
+serde_json = "1"
+tar = "0.4"
 
 [[bin]]
 name = "fuzz_regex"

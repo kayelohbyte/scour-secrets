@@ -107,8 +107,16 @@ impl Default for StoreSnapshot {
 /// Implementing `Borrow<str>` allows `DashMap<ZeroizingString, _>::get(s: &str)`
 /// to work without constructing a temporary `ZeroizingString` — the key insight
 /// that makes the fast-path read allocation-free.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ZeroizingString(String);
+
+/// The wrapped string is an original (pre-replacement) secret value; `{:?}`
+/// must never print it — not even in a failing test's assertion output.
+impl std::fmt::Debug for ZeroizingString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ZeroizingString(<{} bytes redacted>)", self.0.len())
+    }
+}
 
 impl std::hash::Hash for ZeroizingString {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {

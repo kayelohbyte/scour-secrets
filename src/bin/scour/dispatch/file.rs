@@ -541,7 +541,7 @@ impl FileProcessor<'_> {
             // (the bytes are already redacted), so fold them into the stats here
             // or they would be invisible to the run summary / total.
             record_field_edits(&mut stats, field_edits);
-            let output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp);
+            let output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp)?;
             // Normalise bytes_processed/bytes_output to the file's actual sizes.
             stats.bytes_processed = input_bytes.len() as u64;
             stats.bytes_output = output_bytes.len() as u64;
@@ -587,7 +587,8 @@ impl FileProcessor<'_> {
                         make_scan_callback(progress.clone(), &progress_label),
                         cli.max_match_locations,
                     )?;
-                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, &ent_cfgs, &store_arc);
+                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, &ent_cfgs, &store_arc)
+                        .map_err(|e| format!("entropy pass failed: {e}"))?;
                     merge_entropy_counts(&mut s, ent_lc);
                     if let Some(acc) = fp.entropy_histogram_acc {
                         accumulate_entropy_histogram(acc, &buf, &ent_cfgs);
@@ -643,7 +644,7 @@ impl FileProcessor<'_> {
                     if crate::is_interrupted() {
                         return Err("interrupted — partial output discarded".into());
                     }
-                    buf = apply_entropy_inplace(buf, &mut stats, fp);
+                    buf = apply_entropy_inplace(buf, &mut stats, fp)?;
                     if stats.matches_found > 0 {
                         had_matches = true;
                     }
@@ -736,7 +737,7 @@ impl FileProcessor<'_> {
                     make_scan_callback(progress.clone(), &progress_label),
                     cli.max_match_locations,
                 )?;
-                buf = apply_entropy_inplace(buf, &mut stats, fp);
+                buf = apply_entropy_inplace(buf, &mut stats, fp)?;
                 if stats.matches_found > 0 {
                     had_matches = true;
                 }

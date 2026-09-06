@@ -662,6 +662,16 @@ test("sanitize", "app gitlab loads patterns and profile", async (s) => {
 });
 
 // Error cases
+test("sanitize", "error: path traversal in app name rejected", async (s) => {
+  // Regression: app names used to be checked only for a leading '-';
+  // '../x' escaped the apps dir on the Rust side.
+  for (const bad of ["../evil", "a/b", "a\\b", "a,b", ".hidden"]) {
+    const r = await s.send("tools/call", { name: "sanitize", arguments: { content: "x", app: [bad] } });
+    ok(toolIsError(r), `app '${bad}' must be isError:true`);
+    has(toolText(r), "invalid");
+  }
+});
+
 test("sanitize", "error: absolute secrets_file rejected", async (s) => {
   const r = await s.send("tools/call", { name: "sanitize", arguments: { content: "x", secrets_file: "/etc/passwd" } });
   ok(toolIsError(r), "must be isError:true");

@@ -256,7 +256,7 @@ jobs:
   fuzz:
     name: Fuzz targets
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
@@ -271,6 +271,15 @@ jobs:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.toml') }}
           restore-keys: cargo-fuzz-${{ runner.os }}-
+      # Persist the generated corpus across nightly runs — without this every
+      # run starts cold and 5 minutes/target never gets past shallow inputs.
+      # The committed fuzz/seeds/<target>/ dirs bootstrap a cold cache.
+      - name: Cache fuzz corpus
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
       - name: Install cargo-fuzz
         if: steps.fuzz-cache.outputs.cache-hit != 'true'
         # cargo-fuzz 0.13.1 depends on rustix 0.36.x which uses rustc-internal
@@ -282,7 +291,10 @@ jobs:
         run: |
           cargo +nightly fuzz list | while IFS= read -r target; do
             echo "Fuzzing $target …"
-            cargo +nightly fuzz run "$target" -- -max_total_time=30
+            mkdir -p fuzz/corpus/"$target"
+            seeds=""
+            [ -d fuzz/seeds/"$target" ] && seeds=fuzz/seeds/"$target"
+            cargo +nightly fuzz run "$target" fuzz/corpus/"$target" $seeds -- -max_total_time=300
           done
 
   fuzz-smoke:
@@ -314,5 +326,8 @@ jobs:
         run: |
           cargo +nightly fuzz list | while IFS= read -r target; do
             echo "Fuzzing $target …"
-            cargo +nightly fuzz run "$target" -- -max_total_time=10
+            mkdir -p fuzz/corpus/"$target"
+            seeds=""
+            [ -d fuzz/seeds/"$target" ] && seeds=fuzz/seeds/"$target"
+            cargo +nightly fuzz run "$target" fuzz/corpus/"$target" $seeds -- -max_total_time=10
           done

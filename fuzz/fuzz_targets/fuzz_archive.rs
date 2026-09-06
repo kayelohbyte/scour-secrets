@@ -58,4 +58,64 @@ fuzz_target!(|data: &[u8]| {
     // Try tar.gz format.
     let mut output2 = Vec::new();
     let _ = archive_processor.process_tar_gz(&data[..], &mut output2);
+
+    // Leak oracle: a valid tar whose entries carry the canary — once in a
+    // profile-matched JSON field, once in a plain text entry the scanner
+    // must catch via a literal pattern — plus a raw fuzzer-bytes entry.
+    // The canary must never survive into the sanitized archive bytes.
+    if !scour_secrets_fuzz::data_contains_canary(data) {
+        let canary_pattern = match ScanPattern::from_literal(
+            scour_secrets_fuzz::CANARY,
+            Category::Custom("canary".into()),
+            "canary",
+        ) {
+            Ok(p) => p,
+            Err(_) => return,
+        };
+        let gen = Arc::new(HmacGenerator::new([0xEEu8; 32]));
+        let store = Arc::new(MappingStore::new(gen, Some(5000)));
+        let scanner = match StreamScanner::new(
+            vec![canary_pattern],
+            store.clone(),
+            ScanConfig::new(64, 16),
+        ) {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        let profiles = vec![FileTypeProfile::new(
+            "json",
+            vec![FieldRule::new("*.password").with_category(Category::Custom("password".into()))],
+        )
+        .with_extension("json")];
+        let registry = Arc::new(ProcessorRegistry::with_builtins());
+        let oracle_proc = ArchiveProcessor::new(registry, Arc::new(scanner), store, profiles);
+
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut add = |name: &str, bytes: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, bytes).unwrap();
+        };
+        let json_entry = format!(
+            r#"{{"a": {{"password": "{}"}}}}"#,
+            scour_secrets_fuzz::CANARY
+        );
+        add("config.json", json_entry.as_bytes());
+        add(
+            "notes.txt",
+            format!("the value is {} here", scour_secrets_fuzz::CANARY).as_bytes(),
+        );
+        add("junk.bin", data);
+        let tar_bytes = builder.into_inner().unwrap();
+
+        let mut sanitized = Vec::new();
+        if oracle_proc
+            .process_tar(&tar_bytes[..], &mut sanitized)
+            .is_ok()
+        {
+            scour_secrets_fuzz::assert_no_canary(&sanitized, "tar");
+        }
+    }
 });

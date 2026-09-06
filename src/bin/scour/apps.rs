@@ -660,8 +660,8 @@ fn run_apps_update(args: &AppsUpdateArgs) -> Result<(), (String, i32)> {
                     .collect();
                 // No user customization left once discoveries move out →
                 // restore the pristine shipped file.
-                restore_shipped = have.is_subset(&shipped_ids)
-                    && (!migrate.is_empty() || !missing.is_empty());
+                restore_shipped =
+                    have.is_subset(&shipped_ids) && (!migrate.is_empty() || !missing.is_empty());
             }
         }
 

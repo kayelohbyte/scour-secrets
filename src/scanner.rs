@@ -305,11 +305,21 @@ pub struct ScanPattern {
 
 impl std::fmt::Debug for ScanPattern {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ScanPattern")
-            .field("pattern", &self.regex.as_str())
-            .field("category", &self.category)
+        // For literal patterns the literal text — and the regex source built
+        // from it — IS the secret value; a `{:?}` in consumer logging or a
+        // failing assertion must never print it. Regex-kind pattern text is
+        // authored rule text (already surfaced in default labels), so it
+        // stays visible for debuggability.
+        let mut d = f.debug_struct("ScanPattern");
+        if let Some(lit) = self.literal.as_deref() {
+            d.field("pattern", &"<redacted literal>");
+            d.field("literal", &format_args!("<{} bytes redacted>", lit.len()));
+        } else {
+            d.field("pattern", &self.regex.as_str());
+            d.field("literal", &None::<&str>);
+        }
+        d.field("category", &self.category)
             .field("label", &self.label)
-            .field("literal", &self.literal.as_deref())
             .field("min_length", &self.min_length)
             .field("max_length", &self.max_length)
             .field("word_boundary", &self.word_boundary)
@@ -840,6 +850,36 @@ impl StreamScanner {
             } else {
                 regex_strs.push(pattern.regex_pattern());
                 regex_indices.push(i);
+            }
+        }
+
+        // Boundary-coverage guarantee: consecutive windows overlap by
+        // `overlap_size` bytes, so an occurrence of a literal of length L is
+        // guaranteed to fall fully inside some window only when
+        // `overlap_size >= L` — with a shorter overlap, part of a straddling
+        // occurrence is committed unreplaced (a silent leak; found by the
+        // fuzz leak oracle). The longest literal is known right here, so
+        // enforce the documented "overlap ≥ longest expected match" contract
+        // instead of trusting callers to size it. Growth is capped: peak
+        // memory is ≈ 2 × chunk + overlap, so a pathological multi-megabyte
+        // literal must not balloon it without bound; beyond the cap we warn
+        // (length only, never content) that boundary misses are possible.
+        let mut config = config;
+        if let Some(max_lit) = literal_bytes.iter().map(Vec::len).max() {
+            const MAX_AUTO_OVERLAP: usize = 16 * 1024 * 1024;
+            let needed = max_lit.min(MAX_AUTO_OVERLAP);
+            if config.overlap_size < needed {
+                config.overlap_size = needed;
+            }
+            if config.chunk_size <= config.overlap_size {
+                config.chunk_size = config.overlap_size + 1;
+            }
+            if max_lit > MAX_AUTO_OVERLAP {
+                tracing::warn!(
+                    literal_len = max_lit,
+                    "literal pattern exceeds the maximum auto-grown overlap; \
+                     occurrences straddling chunk boundaries may be missed"
+                );
             }
         }
 
@@ -1764,6 +1804,27 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn debug_never_prints_literal_secret() {
+        // Regression: ScanPattern's Debug used to print the raw literal (and
+        // the regex source built from it), so `{:?}` on any pattern-holding
+        // type dumped the secret.
+        let secret = "sk-proj-Xy12345secretXYZ";
+        let p = ScanPattern::from_literal(secret, Category::AuthToken, "lit").unwrap();
+        let dbg = format!("{p:?}");
+        assert!(!dbg.contains(secret), "Debug leaked the literal: {dbg}");
+        assert!(dbg.contains("redacted"), "expected redaction marker: {dbg}");
+
+        // Regex-kind patterns keep their (authored, non-secret) source text.
+        let r =
+            ScanPattern::from_regex(r"\bAKIA[0-9A-Z]{16}\b", Category::AuthToken, "akia").unwrap();
+        let dbg = format!("{r:?}");
+        assert!(
+            dbg.contains("AKIA"),
+            "regex source should stay visible: {dbg}"
+        );
+    }
+
     /// Helper: email pattern.
     fn email_pattern() -> ScanPattern {
         ScanPattern::from_regex(
@@ -2178,14 +2239,24 @@ mod tests {
     fn hostname_literals_are_word_bounded() {
         // A discovered hostname literal must not rewrite inside a longer
         // word, but must still match next to dots/colons/slashes.
-        let pat = ScanPattern::from_literal("corp-db", Category::Hostname, "field:hostname").unwrap();
+        let pat =
+            ScanPattern::from_literal("corp-db", Category::Hostname, "field:hostname").unwrap();
         let scanner = test_scanner(vec![pat]);
         let input = "host=corp-db url=https://corp-db:5432/x name=mycorp-dbx";
         let (output, _) = scanner.scan_bytes(input.as_bytes()).unwrap();
         let out = String::from_utf8_lossy(&output);
-        assert!(!out.contains("host=corp-db "), "bare occurrence replaced: {out}");
-        assert!(!out.contains("https://corp-db:"), "URL host replaced: {out}");
-        assert!(out.contains("mycorp-dbx"), "substring inside longer word preserved: {out}");
+        assert!(
+            !out.contains("host=corp-db "),
+            "bare occurrence replaced: {out}"
+        );
+        assert!(
+            !out.contains("https://corp-db:"),
+            "URL host replaced: {out}"
+        );
+        assert!(
+            out.contains("mycorp-dbx"),
+            "substring inside longer word preserved: {out}"
+        );
     }
 
     #[test]

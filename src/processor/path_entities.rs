@@ -135,8 +135,8 @@ const ROUTE_KEYWORDS: &[&str] = &[
 /// Filesystem roots — a path starting with one of these is a Linux path
 /// (`/var/opt/gitlab/git-data`), not a GitLab route; never decomposed.
 const LINUX_ROOTS: &[&str] = &[
-    "var", "opt", "etc", "usr", "bin", "sbin", "lib", "lib64", "home", "tmp", "proc", "sys",
-    "dev", "run", "srv", "mnt", "media", "root", "boot",
+    "var", "opt", "etc", "usr", "bin", "sbin", "lib", "lib64", "home", "tmp", "proc", "sys", "dev",
+    "run", "srv", "mnt", "media", "root", "boot",
 ];
 
 fn is_route_keyword(seg: &str) -> bool {
@@ -173,9 +173,7 @@ pub(crate) fn scrub_gitlab_path_entities(value: &str, store: &MappingStore) -> R
         let mut out = String::with_capacity(value.len());
         let mut rest = value;
         while !rest.is_empty() {
-            let token_end = rest
-                .find(char::is_whitespace)
-                .unwrap_or(rest.len());
+            let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
             let (token, tail) = rest.split_at(token_end);
             out.push_str(&scrub_command_token(token, store)?);
             let ws_end = tail
@@ -233,9 +231,7 @@ fn scrub_path(path: &str, store: &MappingStore) -> Result<String> {
     }
 
     let dash = segments.iter().position(|s| *s == "-");
-    let last_is_git = segments
-        .last()
-        .is_some_and(|s| s.ends_with(".git"));
+    let last_is_git = segments.last().is_some_and(|s| s.ends_with(".git"));
 
     // Which segment indices carry identity?
     let mut identity: Vec<usize> = Vec::new();
@@ -320,9 +316,8 @@ mod tests {
     #[test]
     fn dash_route_scrubs_namespace_keeps_route() {
         let s = store();
-        let out =
-            scrub_gitlab_path_entities("/top-grp/sub-grp/secret-proj/-/merge_requests/7", &s)
-                .unwrap();
+        let out = scrub_gitlab_path_entities("/top-grp/sub-grp/secret-proj/-/merge_requests/7", &s)
+            .unwrap();
         assert!(!out.contains("top-grp"), "{out}");
         assert!(!out.contains("secret-proj"), "{out}");
         assert!(out.contains("/-/merge_requests/7"), "{out}");
@@ -344,8 +339,7 @@ mod tests {
     #[test]
     fn clone_command_keeps_verb_and_git_suffix() {
         let s = store();
-        let out =
-            scrub_gitlab_path_entities("git-upload-pack 'grp/secproj.git'", &s).unwrap();
+        let out = scrub_gitlab_path_entities("git-upload-pack 'grp/secproj.git'", &s).unwrap();
         assert!(out.starts_with("git-upload-pack '"), "{out}");
         assert!(out.ends_with(".git'"), "{out}");
         assert!(!out.contains("grp/"), "{out}");
@@ -356,10 +350,7 @@ mod tests {
     fn filesystem_paths_and_plain_routes_untouched() {
         let s = store();
         let fs_path = "/var/opt/gitlab/git-data/repositories";
-        assert_eq!(
-            scrub_gitlab_path_entities(fs_path, &s).unwrap(),
-            fs_path
-        );
+        assert_eq!(scrub_gitlab_path_entities(fs_path, &s).unwrap(), fs_path);
         let api = "/api/v4/internal/allowed";
         assert_eq!(scrub_gitlab_path_entities(api, &s).unwrap(), api);
     }

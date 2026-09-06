@@ -138,7 +138,7 @@ const MAX_SECRETS_PLAINTEXT_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 ///
 /// Implements [`Drop`] via [`Zeroize`] to scrub sensitive pattern data
 /// from memory when no longer needed (S-1 fix).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SecretEntry {
     /// The pattern string (regex or literal text).
@@ -289,6 +289,32 @@ impl SecretEntry {
     pub fn with_charset(mut self, charset: impl Into<String>) -> Self {
         self.charset = Some(charset.into());
         self
+    }
+}
+
+/// Hand-written `Debug`: `pattern` and `values` hold the secret text for
+/// `kind: literal` entries, so only their sizes are shown. Everything else
+/// (kind, category, label, bounds) is authored metadata and stays visible.
+impl std::fmt::Debug for SecretEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretEntry")
+            .field(
+                "pattern",
+                &format_args!("<{} bytes redacted>", self.pattern.len()),
+            )
+            .field("kind", &self.kind)
+            .field("category", &self.category)
+            .field("label", &self.label)
+            .field(
+                "values",
+                &format_args!("<{} values redacted>", self.values.len()),
+            )
+            .field("min_length", &self.min_length)
+            .field("max_length", &self.max_length)
+            .field("threshold", &self.threshold)
+            .field("charset", &self.charset)
+            .field("hex_run_guard", &self.hex_run_guard)
+            .finish()
     }
 }
 
@@ -1028,6 +1054,32 @@ label = "openai_key"
 "#
     }
 
+    // ---- Debug redaction ----
+
+    #[test]
+    fn debug_output_never_contains_pattern_text() {
+        // Regression: SecretEntry (and AutoLoadedSecrets via ScanPattern)
+        // used to derive Debug over the raw pattern/values, so one
+        // `tracing::debug!(?entries)` in consumer code dumped every literal.
+        let entries = parse_secrets(sample_json().as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let dbg = format!("{entries:?}");
+        assert!(
+            !dbg.contains("sk-proj-abc123secret"),
+            "SecretEntry Debug leaked the literal: {dbg}"
+        );
+        assert!(
+            !dbg.contains("alice@corp"),
+            "SecretEntry Debug leaked the regex pattern: {dbg}"
+        );
+
+        let loaded = load_secrets_auto(sample_json().as_bytes(), None, None, true).unwrap();
+        let dbg = format!("{loaded:?}");
+        assert!(
+            !dbg.contains("sk-proj-abc123secret"),
+            "AutoLoadedSecrets Debug leaked the literal: {dbg}"
+        );
+    }
+
     // ---- Parsing ----
 
     #[test]
@@ -1123,9 +1175,17 @@ label = "openai_key"
         // mac_address regex entries get the guard automatically; other
         // categories only when the entry opts in.
         let entries = vec![
-            SecretEntry::new(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "regex", "mac_address"),
-            SecretEntry::new(r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b", "regex", "ipv6")
-                .with_hex_run_guard(true),
+            SecretEntry::new(
+                r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b",
+                "regex",
+                "mac_address",
+            ),
+            SecretEntry::new(
+                r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b",
+                "regex",
+                "ipv6",
+            )
+            .with_hex_run_guard(true),
             SecretEntry::new(r"\bx[0-9a-f]{8}\b", "regex", "auth_token"),
         ];
         let (patterns, errors) = entries_to_patterns(&entries);

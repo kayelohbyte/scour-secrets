@@ -152,7 +152,9 @@ pub(crate) fn json_value_edits(
     let mut jiter = Jiter::new(body);
     let mut edits = Vec::new();
     let peek = jiter.peek().map_err(json_err)?;
-    collect_json_edits(&mut jiter, peek, "", "", body, profile, store, &mut edits, None)?;
+    collect_json_edits(
+        &mut jiter, peek, "", "", body, profile, store, &mut edits, None, 0,
+    )?;
     if bom != 0 {
         for e in &mut edits {
             e.start += bom;
@@ -193,7 +195,19 @@ fn collect_json_edits(
     store: &MappingStore,
     edits: &mut Vec<Replacement>,
     mut obj_ctx: Option<&mut ObjCtx>,
+    depth: usize,
 ) -> Result<()> {
+    // Recursion is bounded like the tree-walk path (walk_tree): without this
+    // a deeply nested document ("[[[[…") overflows the stack — an abort, not
+    // a catchable error.
+    if depth > crate::processor::limits::DEFAULT_DEPTH {
+        return Err(crate::error::SanitizeError::RecursionDepthExceeded(
+            format!(
+                "JSON recursion depth exceeds limit of {}",
+                crate::processor::limits::DEFAULT_DEPTH
+            ),
+        ));
+    }
     if peek == Peek::Object {
         // `next_object`/`next_key` return each key and leave the parser at the
         // value (the `:` is consumed). Copy the key to release the borrow.
@@ -213,6 +227,7 @@ fn collect_json_edits(
                 store,
                 edits,
                 needs_ctx.then_some(&mut ctx),
+                depth + 1,
             )?;
             next = jiter.next_key().map_err(json_err)?.map(str::to_owned);
         }
@@ -248,6 +263,7 @@ fn collect_json_edits(
                 store,
                 edits,
                 obj_ctx.as_deref_mut(),
+                depth + 1,
             )?;
             elem = jiter.array_step().map_err(json_err)?;
         }
@@ -380,6 +396,25 @@ mod tests {
     }
 
     #[test]
+    fn span_edit_path_bounds_recursion_depth() {
+        // Regression: collect_json_edits had no depth guard (walk_tree did),
+        // so "[[[[…" past a few tens of thousands of levels aborted the
+        // process with a stack overflow instead of returning an error.
+        let store = make_store();
+        let deep = 200_000;
+        let mut content = Vec::with_capacity(deep * 2);
+        content.extend(std::iter::repeat_n(b'[', deep));
+        content.extend(std::iter::repeat_n(b']', deep));
+        let profile = FileTypeProfile::new("json", vec![]);
+        let err = json_value_edits(&content, &profile, &store)
+            .expect_err("deep nesting must error, not overflow the stack");
+        assert!(
+            err.to_string().contains("depth"),
+            "expected depth-limit error, got: {err}"
+        );
+    }
+
+    #[test]
     fn when_sibling_gates_rule_in_tree_walker() {
         let store = make_store();
         let proc = JsonProcessor;
@@ -401,7 +436,10 @@ mod tests {
 
         let result = proc.process(content, &profile, &store).unwrap();
         let out = String::from_utf8_lossy(&result);
-        assert!(!out.contains("\"grp\""), "conditional rule must fire: {out}");
+        assert!(
+            !out.contains("\"grp\""),
+            "conditional rule must fire: {out}"
+        );
         assert!(
             out.contains("\"main\""),
             "unmet sibling falls through to min_length rule: {out}"
@@ -425,10 +463,16 @@ mod tests {
             ],
         );
         let edits = json_value_edits(content, &profile, &store).unwrap();
-        let edited = crate::processor::apply_edits(content, edits);
+        let edited = crate::processor::apply_edits(content, edits).unwrap();
         let out = String::from_utf8_lossy(&edited);
-        assert!(!out.contains("\"grp\""), "conditional rule must fire: {out}");
-        assert!(out.contains("\"main\""), "unmet sibling passes through: {out}");
+        assert!(
+            !out.contains("\"grp\""),
+            "conditional rule must fire: {out}"
+        );
+        assert!(
+            out.contains("\"main\""),
+            "unmet sibling passes through: {out}"
+        );
     }
 
     #[test]
@@ -459,10 +503,13 @@ mod tests {
 
         // Same via the span walker.
         let edits = json_value_edits(content, &profile, &store).unwrap();
-        let edited = crate::processor::apply_edits(content, edits);
+        let edited = crate::processor::apply_edits(content, edits).unwrap();
         let out = String::from_utf8_lossy(&edited);
         assert!(out.contains("abc123def456"), "span walker skip: {out}");
-        assert!(!out.contains("sk_live_secret1234"), "span walker glob: {out}");
+        assert!(
+            !out.contains("sk_live_secret1234"),
+            "span walker glob: {out}"
+        );
     }
 
     #[test]
@@ -619,7 +666,7 @@ mod tests {
             .process_to_edits(content, &profile, &store)
             .unwrap()
             .unwrap();
-        let out = crate::processor::apply_edits(content, edits);
+        let out = crate::processor::apply_edits(content, edits).unwrap();
         let text = String::from_utf8(out).unwrap();
         for leak in ["SEC1", "SEC2", "SEC3"] {
             assert!(!text.contains(leak), "leaked {leak}: {text}");
@@ -643,7 +690,7 @@ mod tests {
             .process_to_edits(content, &profile, &store)
             .unwrap()
             .unwrap();
-        let out = crate::processor::apply_edits(content, edits);
+        let out = crate::processor::apply_edits(content, edits).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains("SECRETpw"), "secret leaked: {text}");
         // Still single-line/compact, untouched bytes intact.

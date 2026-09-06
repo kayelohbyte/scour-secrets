@@ -1,6 +1,6 @@
 # Architecture
 
-> **scour-secrets** v0.16.0 — Deterministic, one-way data sanitization.
+> **scour-secrets** v0.20.0 — Deterministic, one-way data sanitization.
 
 This document describes the internal architecture of the sanitization
 engine.  It is aimed at contributors and operators who need to
@@ -214,13 +214,21 @@ giving library users access to identical output without duplicating the logic.
 | `scanner` | Streaming hybrid scanner with configurable chunk/overlap: Aho-Corasick for literals + regex engine for regex patterns. Memory-bounded reads. |
 | `store` | `DashMap`-backed dedup cache. `get_or_insert` is the single entry-point. Capacity-limited. |
 | `generator` | `ReplacementGenerator` trait. Two impls: `HmacGenerator` (deterministic), `RandomGenerator` (CSPRNG). Contains category-aware formatters used by the CLI. |
-| `strategy` | **Extensibility layer:** `Strategy` trait + `StrategyGenerator` adapter + 5 built-in strategies (`RandomString`, `FakeIp`, etc.). Public API for library users to implement custom replacement logic. |
+| `strategy` | **Extensibility layer:** `Strategy` trait + `StrategyGenerator` adapter + 6 built-in strategies (`CategoryAwareStrategy`, `RandomString`, `RandomUuid`, `FakeIp`, `PreserveLength`, `HmacHash`). Public API for library users to implement custom replacement logic. |
 | `category` | `Category` enum. Drives domain separation in HMAC and replacement format selection. |
 | `secrets` | AES-256-GCM encrypted secrets file format. Argon2id key derivation. Zeroizes plaintext on drop. |
+| `allowlist` | `AllowlistMatcher` — exact / `*`-glob / `regex:` suppression tiers, checked before any replacement is recorded. |
+| `entropy` | Shannon-entropy token detection pass (`kind: entropy` entries, `--entropy-threshold`); runs after pattern scanning. |
+| `log_context` | `--extract-context`: keyword-windowed log snippet extraction (in-memory and streaming variants). |
+| `llm` | LLM prompt assembly from sanitized output + run summary (templates only — the HTTP client lives in the CLI). |
+| `strip_values` | `--strip-values`: key-value config stripping that keeps keys and drops values. |
 | `processor::*` | Format-aware processors: JSON, YAML, TOML, JSONL, XML, CSV, key-value, INI, env, log-line, command-output (`> cmd` support-dump blocks). Each implements the `Processor` trait; the structured editors also implement `process_to_edits` for byte-exact, format-preserving span editing. |
 | `processor::archive` | Tar / tar.gz / zip processing. Per-entry structured-or-scanner routing. |
-| `processor::registry` | `ProcessorRegistry` — maps processor names to `Arc<dyn Processor>`. |
+| `processor::registry` | `ProcessorRegistry` — ordered list of named `Arc<dyn Processor>`s; auto-detect scans in registration order (deterministic). |
 | `processor::profile` | `FileTypeProfile` + `FieldRule` — user-supplied rules for structured processing. |
+| `processor::columns` | Whitespace-aligned fixed-header command output (`ps aux` style listings) via span edits. |
+| `processor::path_entities` | URL-path entity extraction (`path_entities: true` field rules): replaces only identity segments of route paths, keeping the route shape. |
+| `processor::limits` | Centralized defensive limits: input sizes, recursion depths, archive nesting. |
 | `report` | Thread-safe `ReportBuilder` producing a JSON summary of the sanitization run. |
 | `error` | `SanitizeError` enum + `Result<T>` alias. |
 | `atomic` | `AtomicFileWriter` — crash-safe output via temp + fsync + rename. |

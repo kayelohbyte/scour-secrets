@@ -283,11 +283,7 @@ impl FieldRule {
     /// Restrict this rule to objects whose sibling `key` equals one of
     /// `equals`.
     #[must_use]
-    pub fn with_when_sibling(
-        mut self,
-        key: impl Into<String>,
-        equals: Vec<String>,
-    ) -> Self {
+    pub fn with_when_sibling(mut self, key: impl Into<String>, equals: Vec<String>) -> Self {
         self.when_sibling = Some(Box::new(SiblingPredicate {
             key: key.into(),
             equals,

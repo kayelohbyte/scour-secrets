@@ -137,6 +137,25 @@ pub(crate) fn run_sanitize(
         }
     }
 
+    // Multi-app runs have no per-app overlay target (a discovered literal
+    // can't be attributed to a single app's discovered.yaml), so without an
+    // explicit file the structured pass's discoveries are dropped at exit
+    // and later runs lose cross-run replacement consistency. Say so rather
+    // than losing them silently. Not an error: `--app a,b` alone is a
+    // documented invocation and the bundles' own rules still apply.
+    if cli.app.len() > 1
+        && cli.secrets_file.is_none()
+        && cli.handoff_file.is_none()
+        && !cli.no_structured_handoff
+    {
+        warn!(
+            "multiple --app bundles without --secrets-file or --handoff-file: \
+             values discovered by the structured pass will not be persisted \
+             for later runs — pass --handoff-file <path> to keep replacements \
+             consistent across runs"
+        );
+    }
+
     if cli.profile.is_some()
         && cli.secrets_file.is_none()
         && cli.handoff_file.is_none()

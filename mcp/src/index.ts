@@ -523,6 +523,20 @@ interface InlinePattern {
   kind?: string;
 }
 
+/** App names must match the Rust CLI's validate_app_name rules: ASCII
+ * alphanumeric first char, then alphanumerics/hyphens/underscores only.
+ * This blocks flag injection (`-`), path traversal (`..`, `/`, `\`), and
+ * comma smuggling (names are joined with "," into a single --app value). */
+const APP_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
+
+function validateAppName(a: string): void {
+  if (!APP_NAME_RE.test(a)) {
+    throw new Error(
+      `app '${a}' is invalid: only letters, digits, hyphens, and underscores are allowed`,
+    );
+  }
+}
+
 function yamlQuoteString(s: string): string {
   return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\0/g, '\\0').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"';
 }
@@ -555,7 +569,7 @@ function buildSecretsJson(patterns: InlinePattern[]): string {
  */
 function appendNsSettingsArgs(args: string[], s: NsSettings): void {
   for (const v of s.app ?? []) {
-    if (!v.startsWith("-")) args.push("--app", v);
+    if (APP_NAME_RE.test(v)) args.push("--app", v);
   }
   for (const v of s.allow ?? []) {
     if (!v.startsWith("-")) args.push("--allow", v);
@@ -759,7 +773,7 @@ async function toolSanitize(params: {
 
     if (params.app?.length) {
       for (const a of params.app) {
-        if (a.startsWith("-")) throw new Error(`app '${a}' must not start with '-' (flag injection)`);
+        validateAppName(a);
       }
       commonArgs.push("--app", params.app.join(","));
     }
@@ -1065,7 +1079,7 @@ async function toolScan(params: {
 
     if (params.app?.length) {
       for (const a of params.app) {
-        if (a.startsWith("-")) throw new Error(`app '${a}' must not start with '-' (flag injection)`);
+        validateAppName(a);
       }
       commonArgs.push("--app", params.app.join(","));
     }
@@ -1376,7 +1390,7 @@ async function toolTestPattern(params: {
 
     if (params.app?.length) {
       for (const a of params.app) {
-        if (a.startsWith("-")) throw new Error(`app '${a}' must not start with '-' (flag injection)`);
+        validateAppName(a);
       }
       args.push("--app", params.app.join(","));
     }

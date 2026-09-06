@@ -375,8 +375,9 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
             println!("  provisioned: {}", names.join(", "));
         }
         println!(
-            "  --app runs persist discovered values into <app>/secrets.yaml so later\n\
-             \x20 runs re-redact them; pass --no-structured-handoff to skip the write-back."
+            "  --app runs persist discovered values into <app>/discovered.yaml (the\n\
+             \x20 bundle's secrets.yaml is never machine-mutated) so later runs\n\
+             \x20 re-redact them; pass --no-structured-handoff to skip the write-back."
         );
     }
 

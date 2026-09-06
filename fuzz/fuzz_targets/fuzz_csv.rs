@@ -43,4 +43,18 @@ fuzz_target!(|data: &[u8]| {
     // Span-based edit path (csv-core field spans → apply_edits).
     let registry = ProcessorRegistry::with_builtins();
     let _ = registry.process_to_edits(data, &profile, &store);
+
+    // Leak oracle: canary under the rule-matched `password` header, fuzzer
+    // bytes as a correctly-quoted sibling cell (embedded quotes doubled;
+    // newlines are legal inside a quoted cell).
+    if !scour_secrets_fuzz::data_contains_canary(data) {
+        let junk = String::from_utf8_lossy(data).replace('"', "\"\"");
+        let doc = format!("password,junk\n{},\"{junk}\"\n", scour_secrets_fuzz::CANARY);
+        if let Ok(output) = processor.process(doc.as_bytes(), &profile, &store) {
+            scour_secrets_fuzz::assert_no_canary(&output, "CSV process");
+        }
+        if let Ok(Some((output, _))) = registry.process_to_edits(doc.as_bytes(), &profile, &store) {
+            scour_secrets_fuzz::assert_no_canary(&output, "CSV span-edit");
+        }
+    }
 });

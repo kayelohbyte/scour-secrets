@@ -11,7 +11,6 @@
 use super::{FileTypeProfile, Processor};
 use crate::error::Result;
 use crate::store::MappingStore;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Registry of structured processors.
@@ -19,8 +18,14 @@ use std::sync::Arc;
 /// Thread-safe (processors are `Arc<dyn Processor>`) and can be shared
 /// across threads via `Arc<ProcessorRegistry>`.
 pub struct ProcessorRegistry {
-    /// Processors indexed by name.
-    processors: HashMap<String, Arc<dyn Processor>>,
+    /// Processors in registration order, keyed by name.
+    ///
+    /// Kept as an ordered `Vec` rather than a `HashMap`: auto-detect in
+    /// [`Self::find_processor`] scans in registration order, so fallback
+    /// selection is deterministic across runs (a `HashMap` here made it
+    /// depend on per-process hash seeding). Lookups are linear, which is
+    /// fine for the ~13 built-ins.
+    processors: Vec<(String, Arc<dyn Processor>)>,
 }
 
 impl ProcessorRegistry {
@@ -28,7 +33,7 @@ impl ProcessorRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            processors: HashMap::new(),
+            processors: Vec::new(),
         }
     }
 
@@ -56,28 +61,36 @@ impl ProcessorRegistry {
     }
 
     /// Register a processor. Overwrites any existing processor with the
-    /// same name.
+    /// same name (keeping its original position in the detection order).
     pub fn register(&mut self, processor: Arc<dyn Processor>) {
-        self.processors
-            .insert(processor.name().to_string(), processor);
+        self.insert(processor.name().to_string(), processor);
     }
 
     /// Register a processor under its canonical name and an additional alias.
     pub fn register_with_alias(&mut self, processor: Arc<dyn Processor>, alias: &str) {
-        self.processors
-            .insert(alias.to_string(), Arc::clone(&processor));
-        self.processors
-            .insert(processor.name().to_string(), processor);
+        self.insert(alias.to_string(), Arc::clone(&processor));
+        self.insert(processor.name().to_string(), processor);
+    }
+
+    fn insert(&mut self, name: String, processor: Arc<dyn Processor>) {
+        if let Some(slot) = self.processors.iter_mut().find(|(n, _)| *n == name) {
+            slot.1 = processor;
+        } else {
+            self.processors.push((name, processor));
+        }
     }
 
     /// Look up a processor by its name.
     pub fn get(&self, name: &str) -> Option<&Arc<dyn Processor>> {
-        self.processors.get(name)
+        self.processors
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, p)| p)
     }
 
-    /// List all registered processor names.
+    /// List all registered processor names, in registration order.
     pub fn names(&self) -> Vec<&str> {
-        self.processors.keys().map(|s| s.as_str()).collect()
+        self.processors.iter().map(|(n, _)| n.as_str()).collect()
     }
 
     /// Number of registered processors.
@@ -95,8 +108,8 @@ impl ProcessorRegistry {
     /// Find a processor that can handle the given content + profile.
     ///
     /// 1. If the profile names a specific processor, look it up directly.
-    /// 2. Otherwise, iterate all processors and return the first whose
-    ///    `can_handle` returns `true`.
+    /// 2. Otherwise, scan processors in registration order and return the
+    ///    first whose `can_handle` returns `true` — a deterministic choice.
     ///
     /// Returns `None` if no processor matches (caller should fall back
     /// to the streaming scanner).
@@ -106,15 +119,16 @@ impl ProcessorRegistry {
         profile: &FileTypeProfile,
     ) -> Option<&Arc<dyn Processor>> {
         // Direct lookup by profile's processor name.
-        if let Some(proc) = self.processors.get(&profile.processor) {
+        if let Some(proc) = self.get(&profile.processor) {
             if proc.can_handle(content, profile) {
                 return Some(proc);
             }
         }
 
-        // Auto-detect: first matching processor.
+        // Auto-detect: first matching processor in registration order.
         self.processors
-            .values()
+            .iter()
+            .map(|(_, proc)| proc)
             .find(|proc| proc.can_handle(content, profile))
     }
 
@@ -160,7 +174,7 @@ impl ProcessorRegistry {
             Some(proc) => match proc.process_to_edits(content, profile, store)? {
                 Some(edits) => {
                     let count = edits.len();
-                    Ok(Some((super::apply_edits(content, edits), count)))
+                    Ok(Some((super::apply_edits(content, edits)?, count)))
                 }
                 None => Ok(None),
             },
@@ -269,6 +283,26 @@ mod tests {
         let profile = FileTypeProfile::new("json", vec![]).with_extension(".json");
         let result = reg.process(b"{}", &profile, &store).unwrap();
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn auto_detect_is_deterministic_when_named_processor_declines() {
+        // Regression: the registry used to hold processors in a HashMap, so
+        // when the profile's named processor declined the content (here:
+        // command_output without a "> " prompt line), the fallback scanned in
+        // per-process random order. Content matching several processors'
+        // can_handle (json: leading '{'; yaml: contains ": ") could pick a
+        // different processor — and produce different output — on every run.
+        let content = br#"{"note": "no prompt lines here"}"#;
+        for _ in 0..8 {
+            let reg = ProcessorRegistry::with_builtins();
+            let profile = FileTypeProfile::new("command_output", vec![]);
+            let picked = reg
+                .find_processor(content, &profile)
+                .expect("some processor must claim JSON-ish content")
+                .name();
+            assert_eq!(picked, "json", "auto-detect must be registration-ordered");
+        }
     }
 
     #[test]

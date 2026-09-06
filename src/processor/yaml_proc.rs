@@ -575,7 +575,7 @@ mod tests {
             .process_to_edits(content, &profile, &store)
             .unwrap()
             .unwrap();
-        let out = crate::processor::apply_edits(content, edits);
+        let out = crate::processor::apply_edits(content, edits).unwrap();
         let text = String::from_utf8(out).unwrap();
         for leak in ["SEC1", "SEC2", "SEC3", "SEC4"] {
             assert!(!text.contains(leak), "leaked {leak}: {text}");
@@ -612,7 +612,7 @@ mod tests {
             .process_to_edits(content, &profile, &store)
             .unwrap()
             .unwrap();
-        let out = crate::processor::apply_edits(content, edits);
+        let out = crate::processor::apply_edits(content, edits).unwrap();
         let text = String::from_utf8(out).unwrap();
         for leak in ["SEC1", "SEC2", "SEC3"] {
             assert!(!text.contains(leak), "leaked {leak}: {text}");

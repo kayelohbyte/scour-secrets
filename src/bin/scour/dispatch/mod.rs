@@ -63,13 +63,18 @@ use scour_secrets::entropy::merge_entropy_counts;
 /// Run entropy scanning on `bytes` in-place, merging label counts into `stats`.
 /// Returns the (potentially modified) bytes; does nothing when entropy configs
 /// is empty, which is the common case.
-fn apply_entropy_inplace(bytes: Vec<u8>, stats: &mut ScanStats, fp: FileProcessor<'_>) -> Vec<u8> {
+fn apply_entropy_inplace(
+    bytes: Vec<u8>,
+    stats: &mut ScanStats,
+    fp: FileProcessor<'_>,
+) -> Result<Vec<u8>, String> {
     if fp.entropy_configs.is_empty() {
-        return bytes;
+        return Ok(bytes);
     }
-    let (out, lc) = entropy_scan_bytes(&bytes, fp.entropy_configs, fp.store);
+    let (out, lc) = entropy_scan_bytes(&bytes, fp.entropy_configs, fp.store)
+        .map_err(|e| format!("entropy pass failed: {e}"))?;
     merge_entropy_counts(stats, lc);
-    out
+    Ok(out)
 }
 
 /// Complete a buffered scan: record the result to the report, run

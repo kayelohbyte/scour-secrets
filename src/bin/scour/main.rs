@@ -646,6 +646,22 @@ mod tests {
     }
 
     #[test]
+    fn validate_args_rejects_app_path_traversal() {
+        // Regression: `--app ../../../tmp/x` used to pass validation whenever
+        // the traversed path existed as a directory, loading attacker rules
+        // and pointing the discovered-overlay write-back outside the apps dir.
+        for bad in ["../evil", "..", "a/b", "a\\b", "/tmp/x", ".hidden"] {
+            let mut cli = real_file_cli();
+            cli.app = vec![bad.to_string()];
+            let err = validate_args(&cli).unwrap_err();
+            assert!(
+                err.contains("app name"),
+                "'{bad}' must be rejected by name validation, got: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn validate_args_rejects_invalid_format() {
         let mut cli = real_file_cli();
         cli.format = Some("notaformat".into());

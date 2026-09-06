@@ -38,4 +38,24 @@ fuzz_target!(|data: &[u8]| {
     // Span-based edit path (quick-xml walk + attribute-span scan → apply_edits).
     let registry = ProcessorRegistry::with_builtins();
     let _ = registry.process_to_edits(data, &profile, &store);
+
+    // Leak oracle: canary in a `*`-matched element, fuzzer bytes
+    // entity-escaped in a sibling element (inputs XML still rejects, e.g.
+    // raw control characters, just error out — fail-closed).
+    if !scour_secrets_fuzz::data_contains_canary(data) {
+        let junk = String::from_utf8_lossy(data)
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let doc = format!(
+            "<root><password>{}</password><junk>{junk}</junk></root>",
+            scour_secrets_fuzz::CANARY
+        );
+        if let Ok(output) = processor.process(doc.as_bytes(), &profile, &store) {
+            scour_secrets_fuzz::assert_no_canary(&output, "XML process");
+        }
+        if let Ok(Some((output, _))) = registry.process_to_edits(doc.as_bytes(), &profile, &store) {
+            scour_secrets_fuzz::assert_no_canary(&output, "XML span-edit");
+        }
+    }
 });

@@ -5,6 +5,73 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Fuzz leak oracle.** All eight fuzz targets now plant a canary secret in a
+  matched field of an always-valid document built around the fuzzer bytes and
+  crash if the canary survives into the output — fuzzing now exercises the
+  never-leak invariant, not just "doesn't panic". A committed seed corpus
+  (`fuzz/seeds/`) bootstraps coverage, the CI corpus persists across nightly
+  runs via a cache, and the nightly per-target budget rose from 30 s to 5 min.
+- **Per-app discovered overlay.** `--app` runs now write discovered values to
+  a per-app overlay file, `<app>/discovered.yaml`, instead of appending them
+  to the bundle's `secrets.yaml`. Bundle files are never machine-mutated: the
+  staleness check stays meaningful, `apps update` can refresh them cleanly,
+  and real discovered values can no longer land in a shareable rules file.
+  The overlay is loaded as an additional pattern source on later runs, so
+  cross-run replacement consistency is unchanged. `apps update` migrates
+  discovered literals an older version wrote into `secrets.yaml` to the
+  overlay before restoring the shipped bundle bytes.
+
+### Fixed
+
+- **Literal patterns longer than the chunk overlap no longer leak at chunk
+  boundaries.** The scanner's documented contract — "overlap should be ≥ the
+  longest expected match" — was never enforced, so an occurrence of a long
+  literal (e.g. a discovered multi-KiB value against the default 4 KiB
+  overlap) that straddled a chunk boundary was partially committed to the
+  output unreplaced. The scanner now knows every literal's length at
+  construction and grows the effective overlap (and chunk, if needed) to
+  cover the longest one, capped at 16 MiB to bound peak memory (a warning
+  is logged past the cap — length only, never content). Found within
+  seconds by the new fuzz leak oracle.
+- **Reachable panic in multi-wildcard allowlist globs.** A glob with two or
+  more `*` (e.g. `x*a*x`) matched against a value shorter than its prefix and
+  suffix combined sliced an inverted range and panicked. The overlap guard
+  the single-`*` branch already had now applies to the multi-wildcard path.
+- **Entropy pass fails closed on store errors.** When the mapping store hit
+  its capacity limit, a detected high-entropy token was emitted verbatim and
+  still counted as replaced. `entropy_scan_bytes` now returns a `Result` and
+  propagates the error, so the run fails instead of leaking (breaking change
+  for library callers of `entropy_scan_bytes`).
+- **`--app` names are validated on the sanitize path.** `--app ../../../x`
+  (also settable via `app:` in a repo-local `.scour-secrets.yaml`) could load
+  rules from — and write the discovered overlay to — an arbitrary directory.
+  App names are now restricted to `[A-Za-z0-9_-]` (validated at argument
+  time, and in the MCP server) as `apps update` already did.
+- **Deterministic processor auto-detect.** When a profile's named processor
+  declined the content, the fallback scanned processors in `HashMap` order —
+  random per process, so the chosen processor (and output) could differ run
+  to run. The registry now keeps processors in registration order.
+- **Depth-bounded JSON span editing.** The span-edit path (the CLI's
+  preferred JSON path) had no recursion guard, so deeply nested input
+  (`[[[[…`) aborted the process with a stack overflow. It now enforces the
+  same 128-level limit as the tree-walk path and returns an error.
+- **`Debug` output no longer prints secret material.** `ScanPattern` (for
+  literal patterns), `SecretEntry`, and the mapping store's key wrapper now
+  redact pattern/value text in their `Debug` output — `{:?}` in consumer
+  logging or failing-test output can no longer dump literal secrets.
+- **Invalid span edits fail instead of being skipped.** An overlapping or
+  out-of-range edit emitted by a processor bug was silently dropped, leaving
+  that match unredacted in the output. `apply_edits` now errors; strict mode
+  fails the run and non-strict runs fall back to the literal pass + scanner.
+- **Multi-app runs warn when discoveries have no write-back target.**
+  `--app a,b` without `--secrets-file`/`--handoff-file` silently dropped all
+  values discovered by the structured pass; it now prints a warning pointing
+  at `--handoff-file`.
+
 ## [0.20.0] - 2026-07-14
 
 ### Fixed

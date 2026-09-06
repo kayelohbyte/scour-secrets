@@ -52,7 +52,8 @@ impl FileProcessor<'_> {
                         let (mut output_bytes, scan_stats) =
                             scanner_fallback(&per_content_scanner, &base)?;
                         let (ent_out, ent_lc) =
-                            entropy_scan_bytes(&output_bytes, fp.entropy_configs, fp.store);
+                            entropy_scan_bytes(&output_bytes, fp.entropy_configs, fp.store)
+                                .map_err(|e| format!("entropy pass failed: {e}"))?;
                         output_bytes = ent_out;
                         let ent_total: u64 = ent_lc.values().sum();
                         let method = format!("structured+scan:{ext}");
@@ -94,7 +95,7 @@ impl FileProcessor<'_> {
                 }
 
                 let (mut output_bytes, mut stats) = scanner_fallback(fp.scanner, &input_bytes)?;
-                output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp);
+                output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp)?;
                 had_matches = finalize_buffered_scan(
                     &output_bytes,
                     &stats,
@@ -145,7 +146,8 @@ impl FileProcessor<'_> {
                         make_scan_callback(progress.clone(), label),
                         cli.max_match_locations,
                     )?;
-                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store);
+                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store)
+                        .map_err(|e| format!("entropy pass failed: {e}"))?;
                     merge_entropy_counts(&mut s, ent_lc);
                     if let Some(acc) = fp.entropy_histogram_acc {
                         accumulate_entropy_histogram(acc, &buf, fp.entropy_configs);
@@ -197,7 +199,8 @@ impl FileProcessor<'_> {
                     }
                     if entropy_active {
                         let (ent_out, ent_lc) =
-                            entropy_scan_bytes(&buf, fp.entropy_configs, fp.store);
+                            entropy_scan_bytes(&buf, fp.entropy_configs, fp.store)
+                                .map_err(|e| format!("entropy pass failed: {e}"))?;
                         buf = ent_out;
                         merge_entropy_counts(&mut stats, ent_lc);
                     }
@@ -260,7 +263,8 @@ impl FileProcessor<'_> {
                     cli.max_match_locations,
                 )?;
                 if entropy_active {
-                    let (ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store);
+                    let (ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store)
+                        .map_err(|e| format!("entropy pass failed: {e}"))?;
                     buf = ent_out;
                     merge_entropy_counts(&mut stats, ent_lc);
                 }
