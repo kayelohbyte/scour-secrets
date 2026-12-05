@@ -259,14 +259,19 @@ pub(crate) fn edit_token_with_siblings(
         if rule.skip {
             return Ok(None);
         }
+        // Path-entity rules replace only identity segments. A value with no
+        // recognised shape returns `None` and falls through to whole-value
+        // category replacement below (fail closed).
         if rule.path_entities && !value.contains("://") {
-            let transformed = path_entities::scrub_gitlab_path_entities(value, store)?;
-            if transformed == value {
-                return Ok(None);
+            if let Some(transformed) = path_entities::scrub_gitlab_path_entities(value, store)? {
+                if transformed == value {
+                    return Ok(None);
+                }
+                // The span edit is spliced between quotes in the source —
+                // escape the transformed body (paths can contain JSON-special
+                // bytes).
+                return Ok(Some(json_string_escape(&transformed)));
             }
-            // The span edit is spliced between quotes in the source — escape
-            // the transformed body (paths can contain JSON-special bytes).
-            return Ok(Some(json_string_escape(&transformed)));
         }
         if let Some(min) = rule.min_length {
             if value.len() < min {
@@ -424,10 +429,13 @@ pub(crate) fn replace_value(value: &str, rule: &FieldRule, store: &MappingStore)
         return Ok(value.to_string());
     }
     // Path-entity rules replace only identity segments; full URLs (with a
-    // scheme) fall through to whole-value category replacement so the host
-    // is scrubbed too.
+    // scheme) and paths with no recognised shape fall through to whole-value
+    // category replacement — the host, or the unrecognised path, is scrubbed
+    // whole rather than passed through (fail closed).
     if rule.path_entities && !value.contains("://") {
-        return path_entities::scrub_gitlab_path_entities(value, store);
+        if let Some(transformed) = path_entities::scrub_gitlab_path_entities(value, store)? {
+            return Ok(transformed);
+        }
     }
     if let Some(min) = rule.min_length {
         if value.len() < min {

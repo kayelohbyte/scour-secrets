@@ -27,6 +27,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **GitLab path-entity extraction fails closed.** A workhorse `uri`, puma
+  `path` or gitlab-shell `original_command` value whose shape the extractor
+  did not recognise was passed through verbatim, leaking group/project/user
+  names that whole-value replacement used to scrub. Unrecognised paths now
+  fall back to the rule's whole-value replacement, and the extractor covers
+  more shapes: smart-HTTP clone URLs (`/ns/proj.git/info/refs`), `.git`-less
+  SSH clones (`git-upload-pack 'ns/proj'`), `%2F`-encoded API IDs
+  (`/api/v4/projects/ns%2Fproj`), bare and legacy namespace routes, groups
+  named like Linux root directories, projects named like route keywords, and
+  identity query keys (`?username=`) at any length. Protocol values such as
+  `?service=git-upload-pack` are no longer mapped as tokens.
+- **Discovered hostnames are rewritten inside hyphenated names.** Hostname
+  literals treated `-` as part of the word, so `gitlab01-sidekiq-0`,
+  `backup-gitlab01.tar` and similar kept the hostname.
+- **The MAC/IPv6 hex-run guard no longer skips real addresses.** It now
+  requires a complete 2–4 digit hex group beyond the separator, so an address
+  next to an ordinary word (`nic-aa-bb-cc-dd-ee-ff`, `eth0-52:54:…`) is
+  redacted again while fingerprints and timestamps are still left alone.
+- **Password prompts work with piped input again.** The no-terminal guidance
+  check looked at stdin, but the prompt reads the controlling terminal, so
+  `kubectl logs … | scour-secrets -d` failed instead of prompting.
+- **The output-filename warning no longer repeats the filename**, which is
+  the very value it warns about, and only fires on a word-bounded match.
 - **`--strip-values` fails closed instead of silently keeping every value.**
   The delimiter now defaults per input (`:` for YAML/JSON files or
   `-f yaml`/`json`/`jsonl` stdin, `=` otherwise), and a non-empty input in

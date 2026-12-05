@@ -232,18 +232,17 @@ impl FileProcessor<'_> {
             // for gitlabsos tarballs embeds the machine hostname. Entry paths
             // inside the archive are scrubbed; the outer filename is the
             // user's to rename, so warn when it still contains a value that
-            // was redacted inside (the value itself is not repeated here).
+            // was redacted inside. Neither the value nor the filename is
+            // repeated in the warning — log output is often attached to
+            // tickets, and the filename is exactly what carries the value.
             if let Some(name) = output_path.file_name().and_then(|n| n.to_str()) {
                 let leaked = fp
                     .store
                     .iter_since(scour_secrets::store::StoreSnapshot::start())
-                    .any(|(_, original, _)| {
-                        original.len() >= 4 && name.contains(original.as_str())
-                    });
+                    .any(|(_, original, _)| contains_bounded(name, original.as_str()));
                 if leaked {
                     warn!(
-                        output = %output_path.display(),
-                        "output filename contains a value that was redacted inside the archive — rename the file before sharing it"
+                        "the output archive's filename contains a value that was redacted inside the archive — rename the file before sharing it"
                     );
                 }
             }
@@ -258,5 +257,35 @@ impl FileProcessor<'_> {
 
             Ok(stats.files_processed > 0)
         })
+    }
+}
+
+/// Whether `haystack` contains `needle` (≥ 4 bytes) at alphanumeric
+/// boundaries — a store value inside a filename such as
+/// `gitlabsos.prod-db-01_2026…`, not a short value that happens to occur
+/// inside a longer word.
+fn contains_bounded(haystack: &str, needle: &str) -> bool {
+    if needle.len() < 4 {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    haystack.match_indices(needle).any(|(start, m)| {
+        let end = start + m.len();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        before_ok && after_ok
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_bounded;
+
+    #[test]
+    fn filename_leak_check_is_word_bounded() {
+        let name = "gitlabsos.prod-db-01_20261201-144506.tar.gz";
+        assert!(contains_bounded(name, "prod-db-01"));
+        assert!(!contains_bounded(name, "abso"), "inside a longer word");
+        assert!(!contains_bounded(name, "db"), "below the length floor");
     }
 }

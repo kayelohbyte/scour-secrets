@@ -19,7 +19,7 @@ pub(crate) fn resolve_password(
     interactive_label: &str,
 ) -> Result<Zeroizing<String>, String> {
     if password_flag {
-        if !io::stdin().is_terminal() {
+        if !can_prompt() {
             return Err("--password requires an interactive terminal. \
                  For non-interactive use, supply the password via \
                  --password-file or the SCOUR_SECRETS_PASSWORD environment variable."
@@ -51,7 +51,7 @@ pub(crate) fn resolve_password(
 
     // Fail with guidance rather than letting rpassword surface a raw OS error
     // (e.g. "Device not configured") when there is no terminal to prompt on.
-    if !io::stdin().is_terminal() {
+    if !can_prompt() {
         return Err(format!(
             "a {interactive_label} password is required and no interactive terminal \
              is available to prompt for it. Supply it via --password-file or the \
@@ -60,6 +60,35 @@ pub(crate) fn resolve_password(
     }
 
     prompt_password(interactive_label)
+}
+
+/// Whether an interactive password prompt can be shown.
+///
+/// rpassword prompts on the controlling terminal (`/dev/tty`), not on stdin,
+/// so piped input (`kubectl logs pod | scour-secrets -d`) can still prompt
+/// when a user is at the terminal. Interactive means stdin is a terminal, or
+/// stderr is a terminal and the controlling terminal can be opened. With both
+/// stdin and stderr redirected (CI, scripts) no prompt is attempted.
+fn can_prompt() -> bool {
+    if io::stdin().is_terminal() {
+        return true;
+    }
+    if !io::stderr().is_terminal() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        // rpassword reads the console (CONIN$) directly on Windows.
+        true
+    }
 }
 
 /// Read a password from a file, enforcing strict Unix permissions.

@@ -12,17 +12,29 @@
 //!
 //! Activated per field rule via `path_entities: true`. Shapes handled:
 //!
-//! 1. `/:ns/…/:project/-/<route>` — segments before the first `-` separator.
+//! 1. `/:ns/…/:project/-/<route>` — every segment before the first `-`
+//!    separator (route keywords included: a project may be named `issues`).
 //! 2. `/groups/<g>/<g>/…` — consecutive segments after `groups` until a
 //!    route keyword; `/users/<u>` and `/u/<u>` — the following segment.
-//! 3. `<ns>/…/<project>.git` tokens (standalone or inside a command string) —
-//!    every segment, with the `.git`/`.wiki.git` suffix preserved.
-//! 4. Query strings: every `key=value` value of ≥ 8 bytes is replaced
-//!    (`?private_token=…`, `?key=…`), keys survive.
+//! 3. Clone paths — `<ns>/…/<project>.git`, standalone, mid-path
+//!    (`/ns/proj.git/info/refs`) or inside a command string — every segment
+//!    up to the `.git` one, suffix preserved. The argument of a git transport
+//!    verb (`git-upload-pack 'ns/proj'`) is a repo path with or without `.git`.
+//! 4. REST API — the ID after `projects`/`groups`/`users`/`namespaces`, with
+//!    `%2F`-encoded namespaces split into their parts.
+//! 5. Bare / legacy routes (`/ns/proj`, `/ns/proj/merge_requests/7`) —
+//!    segments up to the first route keyword.
+//! 6. Query strings: identity keys (`username`, `search`, …) at any length,
+//!    other values of ≥ 8 bytes (`?private_token=…`), keys kept; protocol
+//!    values (`service=git-upload-pack`) kept.
 //!
-//! Guards: route keywords, Linux root directories (`/var/opt/gitlab/…` is a
-//! filesystem path, not a route), pure-numeric IDs, and segments shorter
-//! than 2 bytes are never treated as identity.
+//! **Fail closed:** a value with a possible identity segment that none of
+//! these shapes accounts for is reported as unrecognised, and the caller
+//! replaces it whole with the rule's category — it is never passed through.
+//!
+//! Guards: route keywords, Linux root directories without a `/-/` route
+//! (`/var/opt/gitlab/…` is a filesystem path), pure-numeric IDs, and
+//! segments shorter than 2 bytes are never treated as identity.
 
 use crate::category::Category;
 use crate::error::Result;
@@ -160,22 +172,40 @@ fn replace_segment(seg: &str, store: &MappingStore) -> Result<String> {
 }
 
 /// Scrub the identity segments of a GitLab route path / clone path / command
-/// string. Returns the transformed value; unmatched shapes come back with at
-/// most the query string scrubbed.
+/// string.
+///
+/// Returns `Ok(Some(transformed))` when every segment of the value is
+/// accounted for — identity segments replaced, the rest route vocabulary,
+/// numeric IDs, or route arguments after a recognised shape. A value that
+/// needs no change (a route-only path like `/-/health`) comes back as
+/// `Some(value)`.
+///
+/// Returns `Ok(None)` when the value has a segment that could be an identity
+/// but matches no recognised shape. The caller **must** then fall back to the
+/// rule's whole-value category replacement: an unrecognised GitLab path is
+/// redacted entirely rather than passed through (fail closed).
 ///
 /// Values containing `://` (full URLs) are NOT handled here — the caller
 /// falls back to the rule's normal whole-value category replacement, which
 /// scrubs the host as well.
-pub(crate) fn scrub_gitlab_path_entities(value: &str, store: &MappingStore) -> Result<String> {
+pub(crate) fn scrub_gitlab_path_entities(
+    value: &str,
+    store: &MappingStore,
+) -> Result<Option<String>> {
     // Command strings (`git-upload-pack 'group/project.git'`): transform each
     // whitespace token that looks like a clone path, preserve everything else.
     if value.contains(char::is_whitespace) {
         let mut out = String::with_capacity(value.len());
         let mut rest = value;
+        let mut after_git_verb = false;
         while !rest.is_empty() {
             let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
             let (token, tail) = rest.split_at(token_end);
-            out.push_str(&scrub_command_token(token, store)?);
+            match scrub_command_token(token, after_git_verb, store)? {
+                Some(t) => out.push_str(&t),
+                None => return Ok(None),
+            }
+            after_git_verb = GIT_VERBS.contains(&unquote(token).1);
             let ws_end = tail
                 .find(|c: char| !c.is_whitespace())
                 .unwrap_or(tail.len());
@@ -183,117 +213,261 @@ pub(crate) fn scrub_gitlab_path_entities(value: &str, store: &MappingStore) -> R
             out.push_str(ws);
             rest = next;
         }
-        return Ok(out);
+        return Ok(Some(out));
     }
 
     let (path, query) = match value.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (value, None),
     };
-    let scrubbed_path = scrub_path(path, store)?;
+    let Some(scrubbed_path) = scrub_path(path, store)? else {
+        return Ok(None);
+    };
     match query {
-        Some(q) => Ok(format!("{scrubbed_path}?{}", scrub_query(q, store)?)),
-        None => Ok(scrubbed_path),
+        Some(q) => Ok(Some(format!("{scrubbed_path}?{}", scrub_query(q, store)?))),
+        None => Ok(Some(scrubbed_path)),
+    }
+}
+
+/// Git transport verbs whose argument is always a repository path.
+const GIT_VERBS: &[&str] = &["git-upload-pack", "git-receive-pack", "git-upload-archive"];
+
+/// Split surrounding single/double quotes off a token.
+fn unquote(token: &str) -> (&str, &str) {
+    match token.as_bytes() {
+        [b'\'', .., b'\''] if token.len() >= 2 => ("'", &token[1..token.len() - 1]),
+        [b'"', .., b'"'] if token.len() >= 2 => ("\"", &token[1..token.len() - 1]),
+        _ => ("", token),
     }
 }
 
 /// One whitespace-delimited command token: strip surrounding quotes, and if
-/// the inner text is a clone path (`ns/project.git`), scrub its segments.
+/// the inner text is a repository path — it follows a git transport verb,
+/// contains a `/`, or ends in `.git` — scrub its segments. `None` means the
+/// path matched no recognised shape (fail closed).
 // GitLab clone paths are literally lowercase `.git` — the clippy suggestion
 // (case-insensitive extension compare) would loosen the shape for no gain.
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
-fn scrub_command_token(token: &str, store: &MappingStore) -> Result<String> {
-    let (quote, inner) = match token.as_bytes() {
-        [b'\'', .., b'\''] if token.len() >= 2 => ("'", &token[1..token.len() - 1]),
-        [b'"', .., b'"'] if token.len() >= 2 => ("\"", &token[1..token.len() - 1]),
-        _ => ("", token),
-    };
-    let transformed = if inner.contains('/') || inner.ends_with(".git") {
-        scrub_path(inner, store)?
+fn scrub_command_token(
+    token: &str,
+    after_git_verb: bool,
+    store: &MappingStore,
+) -> Result<Option<String>> {
+    let (quote, inner) = unquote(token);
+    let transformed = if after_git_verb || inner.contains('/') || inner.ends_with(".git") {
+        match scrub_path(inner, store)? {
+            Some(t) => t,
+            None => return Ok(None),
+        }
     } else {
         inner.to_string()
     };
-    Ok(format!("{quote}{transformed}{quote}"))
+    Ok(Some(format!("{quote}{transformed}{quote}")))
 }
 
-/// Scrub the identity segments of a single (query-less) path.
+/// A segment that names a group/project inside a namespace position. Unlike
+/// [`is_identity`], route vocabulary is *not* excluded: a project may be
+/// called `terraform` or `issues`, and in a namespace position it is a name.
+fn is_namespace_segment(seg: &str) -> bool {
+    seg.len() >= 2 && !seg.bytes().all(|b| b.is_ascii_digit()) && !seg.contains(':')
+}
+
+/// Strip a `.wiki.git` / `.git` clone suffix.
+fn strip_git_suffix(seg: &str) -> (&str, &'static str) {
+    if let Some(b) = seg.strip_suffix(".wiki.git") {
+        (b, ".wiki.git")
+    } else if let Some(b) = seg.strip_suffix(".git") {
+        (b, ".git")
+    } else {
+        (seg, "")
+    }
+}
+
+/// Replace an API path ID segment (`acme%2Fsecret-proj`): each `%2F`-encoded
+/// namespace part becomes its own Name mapping, so the phase-2 literal pass
+/// scrubs the same names wherever they appear unencoded.
+fn replace_api_id(seg: &str, store: &MappingStore) -> Result<String> {
+    let mut out = String::with_capacity(seg.len());
+    let mut rest = seg;
+    loop {
+        // `%2F` is ASCII, so the byte offsets are char boundaries.
+        let sep = rest
+            .as_bytes()
+            .windows(3)
+            .position(|w| w.eq_ignore_ascii_case(b"%2F"));
+        let (part, tail) = match sep {
+            Some(i) => (&rest[..i], Some((&rest[i..i + 3], &rest[i + 3..]))),
+            None => (rest, None),
+        };
+        if is_namespace_segment(part) {
+            out.push_str(&replace_segment(part, store)?);
+        } else {
+            out.push_str(part);
+        }
+        match tail {
+            Some((enc, next)) => {
+                out.push_str(enc);
+                rest = next;
+            }
+            None => break,
+        }
+    }
+    // The phase-2 literal pass matches the parts word-bounded, and the `F`
+    // of `%2F` is a word char — so `acme%2Fsecret-proj` would keep its
+    // second part. Alias the whole encoded segment to its replacement so the
+    // literal pass rewrites it as one unit wherever it appears.
+    if out != seg {
+        store.register_alias(&Category::Name, seg, &out);
+    }
+    Ok(out)
+}
+
+/// Scrub the identity segments of a single (query-less) path. `None` means
+/// the path has a possible identity segment that no shape accounts for.
 #[allow(clippy::case_sensitive_file_extension_comparisons)]
-fn scrub_path(path: &str, store: &MappingStore) -> Result<String> {
+fn scrub_path(path: &str, store: &MappingStore) -> Result<Option<String>> {
     let segments: Vec<&str> = path.split('/').collect();
     let first_real = segments.iter().position(|s| !s.is_empty());
     let Some(first_idx) = first_real else {
-        return Ok(path.to_string());
+        return Ok(Some(path.to_string()));
     };
 
-    // Filesystem path, not a route.
-    if LINUX_ROOTS.contains(&segments[first_idx]) {
-        return Ok(path.to_string());
+    let dash = segments.iter().position(|s| *s == "-");
+    // First segment carrying a clone suffix — the repository may sit
+    // mid-path (`/ns/proj.git/info/refs`).
+    let git_idx = segments
+        .iter()
+        .position(|s| s.ends_with(".git") && s.len() > ".git".len());
+
+    // Filesystem path (`/var/opt/gitlab/git-data/…/proj.git`), not a route —
+    // unless it has the `/-/` route separator, so a top-level group named
+    // `dev`/`srv`/`home` is still decomposed.
+    if dash.is_none() && LINUX_ROOTS.contains(&segments[first_idx]) {
+        return Ok(Some(path.to_string()));
     }
 
-    let dash = segments.iter().position(|s| *s == "-");
-    let last_is_git = segments.last().is_some_and(|s| s.ends_with(".git"));
+    // `identity[i]`: replace segment i. `api_id[i]`: replace it as an API ID.
+    let mut identity = vec![false; segments.len()];
+    let mut api_id = vec![false; segments.len()];
+    // Segments from this index on are route arguments (branch names, file
+    // paths) after a recognised shape, and are not identity-checked.
+    let mut args_from = segments.len();
 
-    // Which segment indices carry identity?
-    let mut identity: Vec<usize> = Vec::new();
     if let Some(dash_idx) = dash {
-        // Shape 1: everything before `/-/` that isn't routing vocabulary.
-        identity.extend((first_idx..dash_idx).filter(|&i| is_identity(segments[i])));
+        // Shape 1: everything before `/-/` is namespace/project — keywords
+        // included (a project may be named `issues`), except a leading
+        // `groups` prefix.
+        let start = if segments[first_idx] == "groups" {
+            first_idx + 1
+        } else {
+            first_idx
+        };
+        for i in start..dash_idx {
+            identity[i] = is_namespace_segment(segments[i]);
+        }
+        args_from = dash_idx;
+    } else if let Some(git) = git_idx {
+        // Shape 3: clone path — every segment up to and including the `.git`
+        // one is namespace/project; what follows (`info/refs`) is the route.
+        for i in first_idx..=git {
+            identity[i] = is_namespace_segment(strip_git_suffix(segments[i]).0);
+        }
+        args_from = git + 1;
     } else if segments[first_idx] == "groups" {
         // Shape 2a: consecutive segments after `groups` until a keyword.
-        for (i, seg) in segments.iter().enumerate().skip(first_idx + 1) {
-            if seg.is_empty() || is_route_keyword(seg) {
-                break;
-            }
-            if is_identity(seg) {
-                identity.push(i);
-            }
+        let mut i = first_idx + 1;
+        while i < segments.len() && !segments[i].is_empty() && !is_route_keyword(segments[i]) {
+            identity[i] = is_identity(segments[i]);
+            i += 1;
         }
+        args_from = i;
     } else if segments[first_idx] == "users" || segments[first_idx] == "u" {
         // Shape 2b: the single following segment.
         if let Some(seg) = segments.get(first_idx + 1) {
-            if is_identity(seg) {
-                identity.push(first_idx + 1);
+            identity[first_idx + 1] = is_identity(seg);
+        }
+        args_from = first_idx + 2;
+    } else if segments[first_idx] == "api" {
+        // Shape 4: REST API — the ID after `projects`/`groups`/`users`/
+        // `namespaces` names the resource (`acme%2Fsecret-proj`, `jdoe`).
+        // Other segments are route vocabulary or arguments.
+        for i in first_idx + 1..segments.len() {
+            if matches!(
+                segments[i - 1],
+                "projects" | "groups" | "users" | "namespaces"
+            ) && is_identity(segments[i])
+            {
+                api_id[i] = true;
             }
         }
-    } else if last_is_git {
-        // Shape 3: clone path — every non-keyword segment is identity.
-        identity.extend((first_idx..segments.len()).filter(|&i| {
-            let seg = segments[i].strip_suffix(".git").unwrap_or(segments[i]);
-            let seg = seg.strip_suffix(".wiki").unwrap_or(seg);
-            is_identity(seg)
-        }));
+        args_from = first_idx;
+    } else if !is_route_keyword(segments[first_idx]) {
+        // Shape 5: legacy / bare namespace route (`/ns/proj`,
+        // `/ns/proj/merge_requests/7`, `ns/proj` clone path) — segments up to
+        // the first route keyword are namespace/project. A dotted segment
+        // (`favicon.ico`) is left unaccounted, so such paths fail closed
+        // rather than seeding a file name as a bundle-wide literal.
+        let mut i = first_idx;
+        while i < segments.len() && !segments[i].is_empty() && !is_route_keyword(segments[i]) {
+            identity[i] = is_namespace_segment(segments[i]) && !segments[i].contains('.');
+            i += 1;
+        }
+        args_from = i;
     }
 
-    if identity.is_empty() {
-        return Ok(path.to_string());
+    // Fail closed: a possible identity segment no shape accounted for.
+    let unaccounted = (first_idx..args_from.min(segments.len()))
+        .any(|i| !identity[i] && !api_id[i] && is_identity(segments[i]));
+    if unaccounted {
+        return Ok(None);
     }
 
     let mut out: Vec<String> = Vec::with_capacity(segments.len());
     for (i, seg) in segments.iter().enumerate() {
-        if identity.contains(&i) {
-            // Preserve `.git` / `.wiki.git` suffixes on the last segment.
-            let (bare, suffix) = if let Some(b) = seg.strip_suffix(".wiki.git") {
-                (b, ".wiki.git")
-            } else if let Some(b) = seg.strip_suffix(".git") {
-                (b, ".git")
-            } else {
-                (*seg, "")
-            };
+        if identity[i] {
+            // Preserve `.git` / `.wiki.git` suffixes.
+            let (bare, suffix) = strip_git_suffix(seg);
             out.push(format!("{}{suffix}", replace_segment(bare, store)?));
+        } else if api_id[i] {
+            out.push(replace_api_id(seg, store)?);
         } else {
             out.push((*seg).to_string());
         }
     }
-    Ok(out.join("/"))
+    Ok(Some(out.join("/")))
 }
 
-/// Scrub query-string parameter values (≥ 8 bytes) — `?private_token=…`,
-/// `?key=…` — keeping the keys readable.
+/// Query keys whose value is an identity at any length (`?username=jdoe`).
+const IDENTITY_QUERY_KEYS: &[&str] = &[
+    "username",
+    "user",
+    "login",
+    "email",
+    "search",
+    "namespace",
+    "project",
+    "group",
+    "name",
+    "author_username",
+    "assignee_username",
+];
+
+/// Query keys whose value is protocol vocabulary, never a secret
+/// (`?service=git-upload-pack`).
+const ENUM_QUERY_KEYS: &[&str] = &["service", "state", "scope", "sort", "order_by", "format"];
+
+/// Scrub query-string parameter values — identity keys at any length,
+/// anything else of ≥ 8 bytes (`?private_token=…`, `?key=…`) — keeping the
+/// keys readable.
 fn scrub_query(query: &str, store: &MappingStore) -> Result<String> {
     let mut parts: Vec<String> = Vec::new();
     for pair in query.split('&') {
         match pair.split_once('=') {
-            Some((k, v)) if v.len() >= 8 => {
+            Some((k, v)) if !v.is_empty() && IDENTITY_QUERY_KEYS.contains(&k) => {
+                let token = store.get_or_insert(&Category::Name, v)?;
+                parts.push(format!("{k}={token}"));
+            }
+            Some((k, v)) if v.len() >= 8 && !ENUM_QUERY_KEYS.contains(&k) => {
                 let token = store.get_or_insert(&Category::AuthToken, v)?;
                 parts.push(format!("{k}={token}"));
             }
@@ -317,6 +491,7 @@ mod tests {
     fn dash_route_scrubs_namespace_keeps_route() {
         let s = store();
         let out = scrub_gitlab_path_entities("/top-grp/sub-grp/secret-proj/-/merge_requests/7", &s)
+            .unwrap()
             .unwrap();
         assert!(!out.contains("top-grp"), "{out}");
         assert!(!out.contains("secret-proj"), "{out}");
@@ -326,11 +501,15 @@ mod tests {
     #[test]
     fn groups_and_users_shapes() {
         let s = store();
-        let out = scrub_gitlab_path_entities("/groups/acme/platform/-/issues", &s).unwrap();
+        let out = scrub_gitlab_path_entities("/groups/acme/platform/-/issues", &s)
+            .unwrap()
+            .unwrap();
         assert!(!out.contains("acme"), "{out}");
         assert!(out.ends_with("/-/issues"), "{out}");
 
-        let out = scrub_gitlab_path_entities("/users/jdoe42/projects", &s).unwrap();
+        let out = scrub_gitlab_path_entities("/users/jdoe42/projects", &s)
+            .unwrap()
+            .unwrap();
         assert!(!out.contains("jdoe42"), "{out}");
         assert!(out.starts_with("/users/"), "{out}");
         assert!(out.ends_with("/projects"), "{out}");
@@ -339,7 +518,9 @@ mod tests {
     #[test]
     fn clone_command_keeps_verb_and_git_suffix() {
         let s = store();
-        let out = scrub_gitlab_path_entities("git-upload-pack 'grp/secproj.git'", &s).unwrap();
+        let out = scrub_gitlab_path_entities("git-upload-pack 'grp/secproj.git'", &s)
+            .unwrap()
+            .unwrap();
         assert!(out.starts_with("git-upload-pack '"), "{out}");
         assert!(out.ends_with(".git'"), "{out}");
         assert!(!out.contains("grp/"), "{out}");
@@ -350,9 +531,12 @@ mod tests {
     fn filesystem_paths_and_plain_routes_untouched() {
         let s = store();
         let fs_path = "/var/opt/gitlab/git-data/repositories";
-        assert_eq!(scrub_gitlab_path_entities(fs_path, &s).unwrap(), fs_path);
+        assert_eq!(
+            scrub_gitlab_path_entities(fs_path, &s).unwrap().unwrap(),
+            fs_path
+        );
         let api = "/api/v4/internal/allowed";
-        assert_eq!(scrub_gitlab_path_entities(api, &s).unwrap(), api);
+        assert_eq!(scrub_gitlab_path_entities(api, &s).unwrap().unwrap(), api);
     }
 
     #[test]
@@ -362,6 +546,7 @@ mod tests {
             "/api/v4/internal/allowed?key=shellsecret123456&action=git",
             &s,
         )
+        .unwrap()
         .unwrap();
         assert!(!out.contains("shellsecret123456"), "{out}");
         assert!(out.contains("key="), "{out}");
@@ -372,8 +557,115 @@ mod tests {
     fn numeric_ids_and_health_checks_survive() {
         let s = store();
         let health = "/-/health";
-        assert_eq!(scrub_gitlab_path_entities(health, &s).unwrap(), health);
-        let out = scrub_gitlab_path_entities("/1234/5678/-/issues", &s).unwrap();
+        assert_eq!(
+            scrub_gitlab_path_entities(health, &s).unwrap().unwrap(),
+            health
+        );
+        let out = scrub_gitlab_path_entities("/1234/5678/-/issues", &s)
+            .unwrap()
+            .unwrap();
         assert_eq!(out, "/1234/5678/-/issues");
+    }
+
+    fn scrub(v: &str, s: &MappingStore) -> Option<String> {
+        scrub_gitlab_path_entities(v, s).unwrap()
+    }
+
+    #[test]
+    fn clone_command_without_git_suffix_scrubbed() {
+        let s = store();
+        for v in [
+            "git-upload-pack 'acme/secret-proj'",
+            "git-receive-pack '/acme/secret-proj'",
+            "git-upload-archive 'secret-proj'",
+        ] {
+            let out = scrub(v, &s).expect(v);
+            assert!(!out.contains("secret-proj"), "{v} -> {out}");
+            assert!(!out.contains("acme"), "{v} -> {out}");
+            assert!(out.starts_with("git-"), "{out}");
+        }
+    }
+
+    #[test]
+    fn smart_http_clone_scrubs_repo_mid_path() {
+        let s = store();
+        let out = scrub(
+            "/acme/secret-proj.git/info/refs?service=git-upload-pack",
+            &s,
+        )
+        .unwrap();
+        assert!(!out.contains("acme"), "{out}");
+        assert!(!out.contains("secret-proj"), "{out}");
+        assert!(
+            out.contains(".git/info/refs?service=git-upload-pack"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn api_encoded_namespace_scrubbed() {
+        let s = store();
+        let out = scrub("/api/v4/projects/acme%2Fsecret-proj/merge_requests", &s).unwrap();
+        assert!(!out.contains("acme"), "{out}");
+        assert!(!out.contains("secret-proj"), "{out}");
+        assert!(out.starts_with("/api/v4/projects/"), "{out}");
+        assert!(out.contains("%2F"), "{out}");
+        assert!(out.ends_with("/merge_requests"), "{out}");
+        // Numeric IDs stay readable.
+        let id = "/api/v4/projects/123/merge_requests";
+        assert_eq!(scrub(id, &s).unwrap(), id);
+    }
+
+    #[test]
+    fn bare_and_legacy_namespace_routes_scrubbed() {
+        let s = store();
+        for v in [
+            "/acme/secret-proj",
+            "/acme/secret-proj/merge_requests/7",
+            "/acme",
+        ] {
+            let out = scrub(v, &s).expect(v);
+            assert!(!out.contains("acme"), "{v} -> {out}");
+            assert!(!out.contains("secret-proj"), "{v} -> {out}");
+        }
+    }
+
+    #[test]
+    fn linux_root_named_group_with_dash_route_scrubbed() {
+        let s = store();
+        let out = scrub("/dev/payments-api/-/merge_requests/3", &s).unwrap();
+        assert!(!out.contains("payments-api"), "{out}");
+        assert!(out.ends_with("/-/merge_requests/3"), "{out}");
+    }
+
+    #[test]
+    fn keyword_named_project_in_namespace_position_scrubbed() {
+        let s = store();
+        let out = scrub("/acme/terraform/-/pipelines", &s).unwrap();
+        assert!(!out.contains("acme"), "{out}");
+        assert!(!out.contains("terraform"), "{out}");
+        assert!(out.ends_with("/-/pipelines"), "{out}");
+    }
+
+    #[test]
+    fn identity_query_keys_scrubbed_at_any_length() {
+        let s = store();
+        let out = scrub("/api/v4/users?username=jdoe&state=active", &s).unwrap();
+        assert!(!out.contains("jdoe"), "{out}");
+        assert!(out.contains("state=active"), "{out}");
+    }
+
+    #[test]
+    fn unrecognised_shapes_fail_closed() {
+        let s = store();
+        for v in [
+            "/explore/projects/starred",
+            "/favicon.ico",
+            "/acme/my.project",
+        ] {
+            assert_eq!(scrub(v, &s), None, "{v} should fall back to whole-value");
+        }
+        // A command whose repo argument has no recognisable shape.
+        assert_eq!(scrub("git-upload-pack 'explore/x.y'", &s), None);
     }
 }

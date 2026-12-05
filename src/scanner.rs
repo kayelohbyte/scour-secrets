@@ -523,32 +523,63 @@ fn word_bounded(window: &[u8], start: usize, end: usize) -> bool {
     before_ok && after_ok
 }
 
-/// Hostname-literal boundaries: DNS labels cannot contain `_`, and gitlabsos
-/// bakes hostnames into `<hostname>_<timestamp>` directory names — so `_`
-/// must count as a boundary. `-` stays a word char (a hostname next to a
-/// hyphen is part of a longer hostname, not an occurrence of this one).
+/// Hostname-literal boundaries: only alphanumerics are word chars. DNS
+/// labels cannot contain `_`, and gitlabsos bakes hostnames into
+/// `<hostname>_<timestamp>` directory names — so `_` is a boundary. `-` is a
+/// boundary too: a discovered hostname inside a longer hyphenated name
+/// (`gitlab01-sidekiq-0`, `backup-gitlab01.tar`, `pg-gitlab01-replica`) is
+/// still an occurrence of it, and leaving it would leak the hostname. The
+/// alphanumeric check alone still keeps `host` out of `myhostname`.
 #[inline]
 fn word_bounded_hostname(window: &[u8], start: usize, end: usize) -> bool {
-    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    let is_word = |b: u8| b.is_ascii_alphanumeric();
     let before_ok = start == 0 || !is_word(window[start - 1]);
     let after_ok = end >= window.len() || !is_word(window[end]);
     before_ok && after_ok
 }
 
 /// Whether the match at `window[start..end]` continues into a longer
-/// separator-delimited hex run on either side (`:`/`-` followed/preceded by
-/// a hex digit). A colon-hex SHA-256 certificate fingerprint contains a
-/// 6-octet prefix that satisfies the MAC pattern's `\b` boundaries (`:` is a
-/// non-word char), and hyphen-separated timestamps do the same — the run
-/// continuation is the tell that this is not a standalone MAC address.
+/// separator-delimited hex run on either side. A colon-hex SHA-256
+/// certificate fingerprint contains a 6-octet prefix that satisfies the MAC
+/// pattern's `\b` boundaries (`:` is a non-word char), and hyphen-separated
+/// timestamps do the same — the run continuation is the tell that this is
+/// not a standalone MAC address.
+///
+/// A continuation is a separator (`:`/`-`) followed by a *complete* hex group
+/// of 2–4 digits: the group must itself end at a non-word byte (or the
+/// window edge). An ordinary word that merely ends or starts in a hex letter
+/// (`nic-aa-bb-…`, `eth0-52:54:…`, `id=a-2001:…`) is not a run, so the
+/// adjacent MAC/IPv6 address is still redacted.
 #[inline]
 fn hex_run_continues(window: &[u8], start: usize, end: usize) -> bool {
     let is_sep = |b: u8| b == b':' || b == b'-';
-    if end + 1 < window.len() && is_sep(window[end]) && window[end + 1].is_ascii_hexdigit() {
-        return true;
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let group_ok = |len: usize| (2..=4).contains(&len);
+
+    // After the match: `<sep><hex group><non-word or edge>`.
+    if end < window.len() && is_sep(window[end]) {
+        let run_start = end + 1;
+        let run_len = window[run_start..]
+            .iter()
+            .take_while(|b| b.is_ascii_hexdigit())
+            .count();
+        let run_end = run_start + run_len;
+        if group_ok(run_len) && (run_end >= window.len() || !is_word(window[run_end])) {
+            return true;
+        }
     }
-    if start >= 2 && is_sep(window[start - 1]) && window[start - 2].is_ascii_hexdigit() {
-        return true;
+    // Before the match: `<non-word or edge><hex group><sep>`.
+    if start >= 1 && is_sep(window[start - 1]) {
+        let run_end = start - 1;
+        let run_len = window[..run_end]
+            .iter()
+            .rev()
+            .take_while(|b| b.is_ascii_hexdigit())
+            .count();
+        let run_start = run_end - run_len;
+        if group_ok(run_len) && (run_start == 0 || !is_word(window[run_start - 1])) {
+            return true;
+        }
     }
     false
 }
@@ -2257,6 +2288,47 @@ mod tests {
             out.contains("mycorp-dbx"),
             "substring inside longer word preserved: {out}"
         );
+    }
+
+    #[test]
+    fn hostname_literals_match_inside_hyphenated_names() {
+        // `-` is a boundary for hostname literals: a discovered hostname
+        // inside a longer hyphenated name (pod names, backup files, replica
+        // names) is still an occurrence and must be rewritten. Alphanumeric
+        // neighbours still block the match.
+        let pat =
+            ScanPattern::from_literal("gitlab01", Category::Hostname, "field:hostname").unwrap();
+        let scanner = test_scanner(vec![pat]);
+        let input = "gitlab01-sidekiq-0 backup-gitlab01.tar pg-gitlab01-replica \
+                     /backups/gitlab01-20261201 mygitlab01x";
+        let (output, stats) = scanner.scan_bytes(input.as_bytes()).unwrap();
+        let out = String::from_utf8_lossy(&output);
+        assert_eq!(stats.matches_found, 4, "{out}");
+        assert!(out.contains("mygitlab01x"), "alnum-bounded kept: {out}");
+        assert_eq!(out.matches("gitlab01").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn hex_run_guard_keeps_macs_next_to_ordinary_words() {
+        // A word that merely ends in a hex letter/digit before a separator is
+        // not a hex run — the adjacent MAC must still be replaced.
+        let pat = ScanPattern::from_regex(
+            r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b",
+            Category::MacAddress,
+            "mac_address",
+        )
+        .unwrap()
+        .with_hex_run_guard();
+        let scanner = test_scanner(vec![pat]);
+        for (input, mac) in [
+            ("nic-aa-bb-cc-dd-ee-ff", "aa-bb-cc-dd-ee-ff"),
+            ("eth0-52:54:00:12:34:56", "52:54:00:12:34:56"),
+            ("id=a-de:ad:be:ef:00:42 x", "de:ad:be:ef:00:42"),
+        ] {
+            let (output, _) = scanner.scan_bytes(input.as_bytes()).unwrap();
+            let out = String::from_utf8_lossy(&output);
+            assert!(!out.contains(mac), "{input} -> {out}");
+        }
     }
 
     #[test]

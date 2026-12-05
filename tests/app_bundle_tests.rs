@@ -2268,6 +2268,91 @@ fn exceptions_correlation_id_skipped_extra_scrubbed() {
     );
 }
 
+/// Path-entity extraction fails closed: shapes beyond the `/-/` route —
+/// smart-HTTP clones, encoded API IDs, `.git`-less SSH clones — have their
+/// identity scrubbed, and a path no shape accounts for is replaced whole
+/// rather than passed through. Every name appears exactly once, so the
+/// phase-2 literal pass cannot rescue a miss.
+#[test]
+fn path_entities_fail_closed_on_unrecognised_shapes() {
+    let dir = tempdir().unwrap();
+    let outdir = dir.path().join("out");
+    fs::create_dir_all(&outdir).unwrap();
+
+    let archive = dir.path().join("bundle.tar.gz");
+    write_targz(
+        &archive,
+        &[
+            (
+                "var/log/gitlab/gitlab-workhorse/current",
+                concat!(
+                    r#"{"uri":"/alphagrp/alphaproj.git/info/refs?service=git-upload-pack","method":"GET"}"#,
+                    "\n",
+                    r#"{"uri":"/api/v4/projects/betagrp%2Fbetaproj/merge_requests","method":"GET"}"#,
+                    "\n",
+                    r#"{"uri":"/explore/projects/gammastarred","method":"GET"}"#,
+                    "\n",
+                    r#"{"uri":"/dev/epsilonproj/-/issues/3","method":"GET"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            ),
+            (
+                "gitlab-shell.log",
+                br#"{"original_command":"git-upload-pack 'deltagrp/deltaproj'","level":"info"}"#,
+            ),
+        ],
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            archive.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "--output",
+            outdir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_APPS_DIR", isolated_apps_dir())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let result = read_targz(&outdir.join("bundle.sanitized.tar.gz"));
+    for name in [
+        "alphagrp",
+        "alphaproj",
+        "betagrp",
+        "betaproj",
+        "gammastarred",
+        "deltagrp",
+        "deltaproj",
+        "epsilonproj",
+    ] {
+        assert!(
+            !result.contains(name),
+            "{name} must not survive; got:\n{result}"
+        );
+    }
+    assert!(
+        result.contains(".git/info/refs?service=git-upload-pack"),
+        "smart-HTTP route and service verb stay readable; got:\n{result}"
+    );
+    assert!(
+        result.contains("/-/issues/3"),
+        "route after a root-named group stays readable; got:\n{result}"
+    );
+    assert!(
+        result.contains("git-upload-pack '"),
+        "git verb stays readable; got:\n{result}"
+    );
+}
+
 /// Path-entity extraction end-to-end: workhorse URIs keep their route while
 /// group/project segments are scrubbed and propagate bundle-wide;
 /// gitlab-shell commands keep the git verb.
