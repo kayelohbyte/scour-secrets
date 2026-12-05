@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Gitleaks detector pack.** The built-in baseline now includes 218 rules
+  imported from the gitleaks default ruleset (MIT; see
+  `THIRD_PARTY_NOTICES.md`) — Shopify, Databricks, Atlassian, Azure,
+  Cloudflare, Datadog, every GitLab token prefix, Slack app/config tokens,
+  Vault, Sentry, PyPI, `curl -u` / `-H Authorization` credentials and ~180
+  more — up from ~30 provider patterns. Their test cases join the detection
+  corpus (2,670 positives, 136 hard negatives, all checked across chunk
+  boundaries). `scripts/import_gitleaks.py` regenerates both from a gitleaks
+  checkout. Not imported: `generic-api-key` (noisy without gitleaks'
+  stopword lists; `secret_kv` covers it), `private-key` and `jwt` (scour's own
+  rules are stronger) and the path-only `pkcs12-file`.
+- **Keyword gates for regex rules.** A `kind: regex` entry may carry
+  `keywords: [...]`: the rule then only runs on scanned text containing one
+  of them (ASCII case-insensitive), as in gitleaks. The imported rules use
+  their gitleaks keywords, which keeps loose alternatives (a bare 40-hex
+  token, a 32-char alphanumeric next to a vendor name) off unrelated logs.
+
 - **Fuzz leak oracle.** All eight fuzz targets now plant a canary secret in a
   matched field of an always-valid document built around the fuzzer bytes and
   crash if the canary survives into the output — fuzzing now exercises the
@@ -26,6 +43,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   overlay before restoring the shipped bundle bytes.
 
 ### Fixed
+
+- **Private keys leaked by default.** The built-in rule matched only the
+  `-----BEGIN RSA PRIVATE KEY-----` line, so the base64 body passed through,
+  and `ENCRYPTED`, PGP, DSA and bare PKCS#8 headers were not matched at all.
+  The new `private_key` rules redact the whole body of any `BEGIN … PRIVATE
+  KEY` block — raw or `\n`-escaped inside JSON/env strings, flattened onto
+  one line, with `Proc-Type`/`DEK-Info`/PGP armor headers, or truncated
+  before its `END` line — and PuTTY `Private-Lines:` sections. The BEGIN/END
+  lines are kept, so the output still says what kind of key was there.
+- **Built-in detector fixes now reach existing installs.** Plain runs read the
+  balanced patterns from the default secrets file, which is written once on
+  first run, so detector improvements never applied to an existing install.
+  The private-key and gitleaks rules are now a code-side pack loaded next to
+  that file (and under every `--app` run); `--no-baseline` turns them off.
+- **A secret inside another rule's context is no longer skipped.** When two
+  matches overlapped, the scanner kept one and dropped the other even if the
+  kept rule replaces only its capture group — so a `-H "Authorization: Bearer
+  …"` token inside a multi-line `curl … -u user:pass` match leaked. Matches
+  dropped in the first pass are now re-admitted when the bytes they replace
+  don't overlap anything already being replaced. Precedence between rules
+  that compete for the same bytes is unchanged, and ties between equal
+  matches now go deterministically to the earlier rule.
+- **Capture-group context could be split from its secret at a chunk
+  boundary.** When the commit point fell between a capture rule's context
+  (`linkedinToken = '`) and its secret, the context was emitted and the
+  secret carried into a window where the rule could no longer match it,
+  so it leaked. The commit point now never splits any match.
+- **Multi-branch regexes redact the branch that matched.** When capture
+  group 1 sits in an alternative a match did not take
+  (`key=(\w+)|token:(\w+)`), the first capture group that matched something
+  is replaced instead of the whole match — gitleaks' rule, so its
+  multi-branch patterns port unchanged.
 
 - **GitLab path-entity extraction fails closed.** A workhorse `uri`, puma
   `path` or gitlab-shell `original_command` value whose shape the extractor

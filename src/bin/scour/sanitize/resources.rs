@@ -383,6 +383,18 @@ pub(super) fn load_run_resources(
         );
         base_patterns.extend(default_patterns);
     }
+    // A plain run reads the balanced set from the default secrets file, which
+    // was written on first run and is never regenerated — so the code-side
+    // detector packs (private-key blocks, gitleaks rules) are loaded here
+    // rather than from it, or an upgrade would never reach existing installs.
+    else if !cli.no_baseline
+        && cli.secrets_file.as_deref()
+            == Some(crate::hooks::global_default_secrets_path().as_path())
+    {
+        let pack = build_detector_pack_patterns();
+        info!(patterns = pack.len(), "loaded built-in detector packs");
+        base_patterns.extend(pack);
+    }
 
     let mut app_profiles = vec![];
     let mut app_literal_patterns: std::collections::HashSet<String> = Default::default();

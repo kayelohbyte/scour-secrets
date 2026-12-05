@@ -137,10 +137,21 @@ pub(crate) fn template_body_balanced() -> &'static str {
   category: custom:password
   label: password_kv
 
-- pattern: '-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----'
+# Whole private-key bodies (PEM, PGP, OpenSSH, PuTTY); BEGIN/END lines kept.
+- pattern: '(?i-u)-{4,5} ?BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}((?:[A-Za-z0-9+/=\s\\]|[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*){40,}?)-{4,5} ?END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}'
   kind: regex
   category: auth_token
-  label: private_key_header
+  label: private_key
+
+- pattern: '(?i-u)-{4,5} ?BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}((?:(?:\r?\n|\\r\\n|\\n)[ \t]*(?:[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*)?)*(?:\r?\n|\\r\\n|\\n)[ \t]*[A-Za-z0-9+/=]{16,}(?:(?:\r?\n|\\r\\n|\\n)[ \t]*(?:[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*|[A-Za-z0-9+/=]+)?)*)(?:(?:\r?\n|\\r\\n|\\n)[ \t]*|\\?\r?\z)'
+  kind: regex
+  category: auth_token
+  label: private_key
+
+- pattern: '(?m-u)^Private-Lines:[ \t]*\d+[ \t]*\r?\n((?:[A-Za-z0-9+/=]+\r?\n)*[A-Za-z0-9+/=]+)(?:\r?\n|$)'
+  kind: regex
+  category: auth_token
+  label: putty_private_key
 
 # --- JWTs ---
 - pattern: '\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b'
@@ -284,10 +295,21 @@ pub(crate) fn template_body_aggressive() -> &'static str {
   category: custom:password
   label: password_kv
 
-- pattern: '-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----'
+# Whole private-key bodies (PEM, PGP, OpenSSH, PuTTY); BEGIN/END lines kept.
+- pattern: '(?i-u)-{4,5} ?BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}((?:[A-Za-z0-9+/=\s\\]|[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*){40,}?)-{4,5} ?END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}'
   kind: regex
   category: auth_token
-  label: private_key_header
+  label: private_key
+
+- pattern: '(?i-u)-{4,5} ?BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)? ?-{4,5}((?:(?:\r?\n|\\r\\n|\\n)[ \t]*(?:[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*)?)*(?:\r?\n|\\r\\n|\\n)[ \t]*[A-Za-z0-9+/=]{16,}(?:(?:\r?\n|\\r\\n|\\n)[ \t]*(?:[A-Za-z][A-Za-z0-9-]*:[^\r\n\\]*|[A-Za-z0-9+/=]+)?)*)(?:(?:\r?\n|\\r\\n|\\n)[ \t]*|\\?\r?\z)'
+  kind: regex
+  category: auth_token
+  label: private_key
+
+- pattern: '(?m-u)^Private-Lines:[ \t]*\d+[ \t]*\r?\n((?:[A-Za-z0-9+/=]+\r?\n)*[A-Za-z0-9+/=]+)(?:\r?\n|$)'
+  kind: regex
+  category: auth_token
+  label: putty_private_key
 
 - pattern: '\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b'
   kind: regex
@@ -619,4 +641,36 @@ pub(crate) fn template_body_aws() -> &'static str {
 #   category: custom:aws_account_id
 #   label: my_account_id
 "#
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scour_secrets::builtin_rules::private_key_entries;
+    use scour_secrets::secrets::{parse_secrets, SecretsFormat};
+
+    /// The templates spell out the private-key rules for users who scan with
+    /// a template-based secrets file; they must stay identical to the
+    /// built-in pack's rules.
+    #[test]
+    fn template_private_key_rules_match_builtin_pack() {
+        let expected: Vec<String> = private_key_entries()
+            .iter()
+            .map(|e| e.pattern.clone())
+            .collect();
+        for body in [template_body_balanced(), template_body_aggressive()] {
+            let entries = parse_secrets(body.as_bytes(), Some(SecretsFormat::Yaml)).unwrap();
+            let got: Vec<String> = entries
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e.label.as_deref(),
+                        Some("private_key" | "putty_private_key")
+                    )
+                })
+                .map(|e| e.pattern.clone())
+                .collect();
+            assert_eq!(got, expected);
+        }
+    }
 }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
+use scour_secrets::builtin_rules::builtin_detector_entries;
 use scour_secrets::secrets::{entries_to_patterns, parse_category, SecretEntry};
 use scour_secrets::{
     atomic_write_private, FieldNameSignal, HmacGenerator, LengthPolicy, MappingStore,
@@ -325,11 +326,9 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
             "url",
             "url",
         ),
-        e(
-            r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----",
-            "auth_token",
-            "private_key_header",
-        ),
+        // Private keys are not here: they live in the code-side detector
+        // pack (`scour_secrets::builtin_rules`) so a detector fix reaches
+        // installs whose default secrets file predates it.
         // Capture group 1 is the value only, so the `key=` keyword and any
         // trailing structured context (`,ssl=True`, `&sslmode=require`) are
         // preserved for troubleshooting — only the secret itself is redacted.
@@ -421,13 +420,25 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
     ]
 }
 
-/// Compile the built-in balanced detection patterns.
+/// Compile the built-in baseline: the balanced patterns plus the code-side
+/// detector packs (private keys, gitleaks rules).
 pub(crate) fn build_default_patterns() -> Vec<ScanPattern> {
-    let (patterns, errors) = entries_to_patterns(&balanced_secret_entries());
-    if !errors.is_empty() {
-        for (i, err) in &errors {
-            warn!(entry = i, error = %err, "built-in default pattern failed to compile");
-        }
+    let mut entries = balanced_secret_entries();
+    entries.extend(builtin_detector_entries());
+    compile_builtin(&entries)
+}
+
+/// Compile only the code-side detector packs. Loaded next to the default
+/// secrets file on plain runs: that file was written on first run and may
+/// predate the current detectors, so the packs are not taken from it.
+pub(crate) fn build_detector_pack_patterns() -> Vec<ScanPattern> {
+    compile_builtin(&builtin_detector_entries())
+}
+
+fn compile_builtin(entries: &[SecretEntry]) -> Vec<ScanPattern> {
+    let (patterns, errors) = entries_to_patterns(entries);
+    for (i, err) in &errors {
+        warn!(entry = i, error = %err, "built-in default pattern failed to compile");
     }
     patterns
 }

@@ -227,7 +227,9 @@ pub(crate) fn run_test_pattern(args: &TestPatternArgs) -> Result<(), (String, i3
             let mut hits = Vec::new();
             for cp in &compiled {
                 if let Some(m) = cp.regex.captures(value) {
-                    let (span, partial) = if let Some(g1) = m.get(1) {
+                    // Same span rule as the scanner: group 1, else the first
+                    // capture group that took part in the match.
+                    let (span, partial) = if let Some(g1) = (1..m.len()).find_map(|i| m.get(i)) {
                         (g1, true)
                     } else {
                         (

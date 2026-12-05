@@ -87,7 +87,7 @@ cargo add scour-secrets
 
 ### No setup — scan immediately
 
-When you run `scour-secrets` with no secrets file or app bundle, the built-in patterns activate automatically. They cover the most common secrets: API keys (AWS, GCP, GitHub, Stripe, Slack, OpenAI, Anthropic, HuggingFace, and more), JWTs, emails, IPv4/IPv6, UUIDs, MAC addresses, PEM headers, credential URLs, and password/secret key=value pairs.
+When you run `scour-secrets` with no secrets file or app bundle, the built-in patterns activate automatically. They cover the most common secrets: API keys (AWS, GCP, GitHub, Stripe, Slack, OpenAI, Anthropic, HuggingFace, and more), JWTs, emails, IPv4/IPv6, UUIDs, MAC addresses, whole private-key blocks (PEM, PGP, OpenSSH, PuTTY), credential URLs, and password/secret key=value pairs — plus 218 provider rules imported from [gitleaks](https://github.com/gitleaks/gitleaks) (MIT; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ```bash
 scour-secrets server.log

@@ -122,6 +122,7 @@
 
 pub mod allowlist;
 pub mod atomic;
+pub mod builtin_rules;
 pub mod category;
 pub mod entropy;
 pub mod error;

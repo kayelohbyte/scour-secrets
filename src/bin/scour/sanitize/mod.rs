@@ -37,9 +37,9 @@ use crate::input::{
 use crate::progress::{ProgressContext, ProgressPolicy, ProgressReporter, SharedProgressReporter};
 use crate::run_header::{print_run_header, CliConfigSnapshot};
 use crate::scanner_builder::{
-    build_augmented_scanner, build_default_patterns, build_scan_config, build_store,
-    builtin_field_name_signals, common_allow_patterns, field_signals_from_entries,
-    write_default_secrets,
+    build_augmented_scanner, build_default_patterns, build_detector_pack_patterns,
+    build_scan_config, build_store, builtin_field_name_signals, common_allow_patterns,
+    field_signals_from_entries, write_default_secrets,
 };
 use scour_secrets::{DEFAULT_ARCHIVE_DEPTH, DEFAULT_CONTEXT_LINES, DEFAULT_MAX_MATCHES};
 

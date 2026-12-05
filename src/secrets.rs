@@ -219,6 +219,14 @@ pub struct SecretEntry {
     /// patterns (e.g. an uncompressed-IPv6 regex).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hex_run_guard: Option<bool>,
+
+    /// Keyword gate for `kind: regex` entries: when non-empty, the pattern
+    /// only runs on scanned text that contains at least one of these words
+    /// (ASCII case-insensitive), like a gitleaks rule's `keywords`. Use it
+    /// to keep a loose pattern (a bare 40-hex token) confined to text that
+    /// names the vendor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
 }
 
 impl SecretEntry {
@@ -242,6 +250,7 @@ impl SecretEntry {
             threshold: None,
             charset: None,
             hex_run_guard: None,
+            keywords: Vec::new(),
         }
     }
 
@@ -284,6 +293,13 @@ impl SecretEntry {
         self
     }
 
+    /// Set the keyword gate (builder style; `kind: regex` entries).
+    #[must_use]
+    pub fn with_keywords(mut self, keywords: Vec<String>) -> Self {
+        self.keywords = keywords;
+        self
+    }
+
     /// Set the entropy charset (builder style; `kind: entropy` entries).
     #[must_use]
     pub fn with_charset(mut self, charset: impl Into<String>) -> Self {
@@ -314,6 +330,7 @@ impl std::fmt::Debug for SecretEntry {
             .field("threshold", &self.threshold)
             .field("charset", &self.charset)
             .field("hex_run_guard", &self.hex_run_guard)
+            .field("keywords", &self.keywords)
             .finish()
     }
 }
@@ -834,6 +851,11 @@ pub fn entries_to_patterns(entries: &[SecretEntry]) -> PatternCompileResult {
                     .unwrap_or_else(|| matches!(pat.category(), Category::MacAddress));
                 let pat = if guard && entry.kind.as_str() == "regex" {
                     pat.with_hex_run_guard()
+                } else {
+                    pat
+                };
+                let pat = if entry.kind.as_str() == "regex" && !entry.keywords.is_empty() {
+                    pat.with_keywords(&entry.keywords)
                 } else {
                     pat
                 };

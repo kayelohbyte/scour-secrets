@@ -28,6 +28,9 @@ use tempfile::tempdir;
 struct CorpusFile {
     #[serde(default)]
     cases: Vec<Case>,
+    /// Lines that must pass through unchanged, stored with the same `~|~`
+    /// split markers as [`Case::secret`]: some imported negatives are
+    /// placeholder tokens that push protection flags too. Reassembled on load.
     #[serde(default)]
     negatives: Vec<String>,
 }
@@ -74,8 +77,11 @@ fn load_corpus() -> Vec<(String, CorpusFile)> {
         .map(|p| {
             let name = p.file_stem().unwrap().to_string_lossy().into_owned();
             let raw = fs::read_to_string(&p).unwrap();
-            let parsed: CorpusFile = serde_yaml_ng::from_str(&raw)
+            let mut parsed: CorpusFile = serde_yaml_ng::from_str(&raw)
                 .unwrap_or_else(|e| panic!("corpus file {} is invalid: {e}", p.display()));
+            for neg in &mut parsed.negatives {
+                *neg = neg.replace("~|~", "");
+            }
             (name, parsed)
         })
         .collect()

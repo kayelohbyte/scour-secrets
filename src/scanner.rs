@@ -301,6 +301,13 @@ pub struct ScanPattern {
     /// patterns, whose `\b` boundaries succeed mid-run because `:` and `-`
     /// are non-word characters.
     pub hex_run_guard: bool,
+    /// Keyword gate (lowercase): when non-empty, the pattern is only run on a
+    /// scan window that contains at least one of these, ASCII
+    /// case-insensitively. Mirrors gitleaks' rule `keywords`, which keep its
+    /// looser rules (a bare 40-hex alternative, a 32-char alphanumeric next
+    /// to a vendor name) from firing on text that never mentions the vendor.
+    /// Empty (the default) runs the pattern everywhere.
+    keywords: Vec<String>,
 }
 
 impl std::fmt::Debug for ScanPattern {
@@ -325,6 +332,7 @@ impl std::fmt::Debug for ScanPattern {
             .field("word_boundary", &self.word_boundary)
             .field("min_entropy", &self.min_entropy)
             .field("hex_run_guard", &self.hex_run_guard)
+            .field("keywords", &self.keywords)
             .finish()
     }
 }
@@ -341,8 +349,19 @@ impl Clone for ScanPattern {
             word_boundary: self.word_boundary,
             min_entropy: self.min_entropy,
             hex_run_guard: self.hex_run_guard,
+            keywords: self.keywords.clone(),
         }
     }
+}
+
+/// The span to replace for a regex match: capture group 1, or — when group 1
+/// sits in an alternative the match did not take (or matched empty) — the
+/// first capture group that matched something. `None` (replace the whole
+/// match) when no group did. Same rule as gitleaks' default secret group.
+pub(crate) fn first_participating_group<'h>(
+    cap: &regex::bytes::Captures<'h>,
+) -> Option<regex::bytes::Match<'h>> {
+    (1..cap.len()).find_map(|i| cap.get(i).filter(|g| !g.is_empty()))
 }
 
 impl ScanPattern {
@@ -353,7 +372,11 @@ impl ScanPattern {
     /// If the regex contains a capture group 1 (`(...)`), only the bytes
     /// matched by that group are replaced; the bytes before and after it
     /// within the full match are emitted verbatim. This lets you write
-    /// context-anchored patterns without redacting the prefix/suffix:
+    /// context-anchored patterns without redacting the prefix/suffix.
+    /// When group 1 did not take part in a match (it sits in an untaken
+    /// alternative, as in `key=(\w+)|token:(\w+)`), the first capture group
+    /// that did is used instead — the same rule gitleaks applies, so its
+    /// multi-branch rules port unchanged:
     ///
     /// ```text
     /// pattern: glpat-([A-Za-z0-9_-]{20})
@@ -404,6 +427,7 @@ impl ScanPattern {
             word_boundary: false,
             min_entropy: None,
             hex_run_guard: false,
+            keywords: Vec::new(),
         })
     }
 
@@ -429,6 +453,31 @@ impl ScanPattern {
     pub fn with_min_entropy(mut self, min_entropy: f64) -> Self {
         self.min_entropy = Some(min_entropy);
         self
+    }
+
+    /// Gate this pattern on keywords: it only runs on a scan window that
+    /// contains at least one of them (ASCII case-insensitive). An empty list
+    /// removes the gate. Empty strings are ignored.
+    #[must_use]
+    pub fn with_keywords<I, S>(mut self, keywords: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.keywords = keywords
+            .into_iter()
+            .map(|k| k.as_ref().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        self.keywords.sort_unstable();
+        self.keywords.dedup();
+        self
+    }
+
+    /// The keyword gate (lowercase; empty = ungated).
+    #[must_use]
+    pub fn keywords(&self) -> &[String] {
+        &self.keywords
     }
 
     /// Enable the hex-run continuation guard (see [`ScanPattern::hex_run_guard`]).
@@ -484,6 +533,7 @@ impl ScanPattern {
             word_boundary,
             min_entropy: None,
             hex_run_guard: false,
+            keywords: Vec::new(),
         })
     }
 
@@ -604,6 +654,18 @@ struct RawMatch {
     capture: Option<(usize, usize)>,
 }
 
+impl RawMatch {
+    /// The bytes this match replaces: the capture group when it lies within
+    /// the match, else the full match (fail closed on bad bounds).
+    #[inline]
+    fn span(&self) -> (usize, usize) {
+        match self.capture {
+            Some((s, e)) if s >= self.start && e <= self.end && s <= e => (s, e),
+            _ => (self.start, self.end),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Per-scan scratch buffers
 // ---------------------------------------------------------------------------
@@ -617,14 +679,19 @@ struct RawMatch {
 struct ScanScratch {
     /// Accumulates raw matches from all patterns before deduplication.
     all_matches: Vec<RawMatch>,
-    /// Non-overlapping matches selected for the current window
-    /// (populated by `find_matches`, consumed by `apply_replacements`).
+    /// Matches selected for the current window, sorted by replaced span;
+    /// replaced spans never overlap (full matches may — see `find_matches`).
+    /// Populated by `find_matches`, consumed by `apply_replacements`.
     selected: Vec<RawMatch>,
+    /// Matches the first selection pass dropped, re-offered in the second.
+    deferred: Vec<RawMatch>,
     /// Output bytes for the committed region, written by `apply_replacements`.
     output: Vec<u8>,
     /// Per-pattern match counts indexed by `pattern_idx`.
     /// Reset to zero after each chunk's counts are folded into `ScanStats`.
     pattern_counts: Vec<u64>,
+    /// Per keyword: present in the current window (keyword-gated patterns).
+    keyword_present: Vec<bool>,
 }
 
 /// Result of processing one scan window.
@@ -644,8 +711,10 @@ impl ScanScratch {
         Self {
             all_matches: Vec::with_capacity(64),
             selected: Vec::with_capacity(64),
+            deferred: Vec::new(),
             output: Vec::with_capacity(chunk_size + overlap_size),
             pattern_counts: vec![0u64; pattern_count],
+            keyword_present: Vec::new(),
         }
     }
 }
@@ -778,6 +847,12 @@ pub struct StreamScanner {
     /// Maps an Aho-Corasick pattern index → index into `self.patterns`.
     /// Only literal patterns appear here.
     literal_indices: Vec<usize>,
+    /// Case-insensitive automaton over every distinct pattern keyword.
+    /// `None` when no pattern is keyword-gated.
+    keyword_ac: Option<AhoCorasick>,
+    /// Per pattern: indices into `keyword_ac`'s keyword list (empty =
+    /// ungated). Indexed like `self.patterns`.
+    pattern_keywords: Vec<Vec<usize>>,
     /// Thread-safe dedup replacement store.
     store: Arc<MappingStore>,
     /// Scanner configuration.
@@ -961,12 +1036,16 @@ impl StreamScanner {
                 .map_err(compile_err)?
         };
 
+        let (keyword_ac, pattern_keywords) = build_keyword_gates(&patterns)?;
+
         Ok(Self {
             patterns,
             regex_set,
             regex_indices,
             aho_corasick,
             literal_indices,
+            keyword_ac,
+            pattern_keywords,
             store,
             config,
         })
@@ -1528,8 +1607,20 @@ impl StreamScanner {
         // Use captures_iter so that patterns with a capture group 1 record
         // the sub-range to replace, while patterns without one fall back to
         // replacing the full match.
+        if let Some(kac) = &self.keyword_ac {
+            scratch.keyword_present.clear();
+            scratch.keyword_present.resize(kac.patterns_len(), false);
+            for m in kac.find_overlapping_iter(window) {
+                scratch.keyword_present[m.pattern().as_usize()] = true;
+            }
+        }
         for rs_idx in self.regex_set.matches(window) {
             let pattern_idx = self.regex_indices[rs_idx];
+            // Keyword-gated pattern with none of its keywords in this window.
+            let gate = &self.pattern_keywords[pattern_idx];
+            if !gate.is_empty() && !gate.iter().any(|&k| scratch.keyword_present[k]) {
+                continue;
+            }
             for cap in self.patterns[pattern_idx].regex.captures_iter(window) {
                 let full = cap.get(0).expect("group 0 always exists");
                 // Drop matches outside the pattern's configured length bounds
@@ -1538,7 +1629,7 @@ impl StreamScanner {
                 if self.length_out_of_bounds(pattern_idx, full.end() - full.start()) {
                     continue;
                 }
-                let capture = cap.get(1).map(|g| (g.start(), g.end()));
+                let capture = first_participating_group(&cap).map(|g| (g.start(), g.end()));
                 // Drop matches whose entropy-gated span (capture group 1 if
                 // present, else the full match) falls below the pattern's
                 // configured `min_entropy` — restores a per-pattern entropy
@@ -1570,20 +1661,37 @@ impl StreamScanner {
         }
 
         // Primary: start ascending. Secondary: length descending (longer
-        // match wins when two matches begin at the same position).
+        // match wins when two matches begin at the same position). Tertiary:
+        // pattern order.
         scratch.all_matches.sort_unstable_by(|a, b| {
             a.start
                 .cmp(&b.start)
                 .then_with(|| (b.end - b.start).cmp(&(a.end - a.start)))
+                // Equal span: the earlier pattern wins, deterministically
+                // (built-in rules precede imported packs that overlap them).
+                .then_with(|| a.pattern_idx.cmp(&b.pattern_idx))
         });
 
         let mut last_end = 0;
+        scratch.deferred.clear();
         for m in scratch.all_matches.drain(..) {
             if m.start >= last_end {
                 last_end = m.end;
                 scratch.selected.push(m);
+            } else {
+                scratch.deferred.push(m);
             }
         }
+
+        // Second pass. A capture-group pattern replaces only its group and
+        // emits the rest of its match verbatim, so the first pass can drop a
+        // match whose *secret* lies entirely in another match's untouched
+        // context — e.g. `curl -H "Authorization: Bearer <t>" … -u u:p`,
+        // where the multi-line `-u` rule's match spans the bearer token.
+        // Re-admit any dropped match whose replaced span overlaps no replaced
+        // span already chosen. Precedence among matches competing for the
+        // same bytes is unchanged: the first pass decided those.
+        readmit_deferred(scratch);
     }
 
     /// Whether a match of `len` bytes falls outside pattern `idx`'s configured
@@ -1625,25 +1733,42 @@ impl StreamScanner {
 
         let mut commit = base_commit;
 
-        for m in matches {
-            if m.start < commit && m.end > commit {
-                // Match straddles the boundary.
-                if m.end >= window_len {
-                    // The match runs to the right edge of the window, so it may
-                    // be truncated by the buffer — more of it could arrive in
-                    // the next chunk. Committing it now would emit a replacement
-                    // for a *partial* secret and leak the continuation verbatim
-                    // (the continuation no longer matches the pattern). Pull the
-                    // commit point back to the match start so the whole match is
-                    // carried into the next window and re-scanned with more
-                    // context. `matches` is sorted and non-overlapping, so no
-                    // earlier match ends after `m.start`; lowering `commit` to it
-                    // never strands a partial match in the committed region.
-                    commit = m.start;
-                    break;
+        // No match may straddle the commit point: its context and its secret
+        // must land on the same side, or the carried part can no longer be
+        // recognised in the next window. Full matches can overlap (see
+        // `find_matches`), so both passes run to a fixpoint.
+        //
+        // Forward: a straddling match that ends inside the window is complete
+        // — move the commit point past it so it is emitted whole.
+        loop {
+            let mut moved = false;
+            for m in matches {
+                if m.start < commit && m.end > commit && m.end < window_len {
+                    commit = m.end;
+                    moved = true;
                 }
-                // Fully contained — safe to commit in this iteration.
-                commit = m.end;
+            }
+            if !moved {
+                break;
+            }
+        }
+
+        // Backward: a straddling match that runs to the right edge of the
+        // window may be truncated by the buffer — committing it now would emit
+        // a replacement for a *partial* secret and leak the continuation. Pull
+        // the commit point back to its start so it is carried and re-scanned
+        // whole; any match that then straddles is carried too. `commit` only
+        // decreases here, so this terminates.
+        loop {
+            let mut moved = false;
+            for m in matches {
+                if m.start < commit && m.end > commit {
+                    commit = m.start;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
             }
         }
 
@@ -1661,10 +1786,10 @@ impl StreamScanner {
     ///
     /// `matches` is the full selected set for the window (may include matches
     /// in the carry region beyond `committed`).  Because `adjusted_commit_point`
-    /// guarantees no match straddles the boundary, any match with
-    /// `start < committed.len()` also has `end <= committed.len()`.  The
-    /// loop breaks early once `m.start >= committed.len()` since matches are
-    /// sorted by start.
+    /// guarantees no replaced span straddles the boundary, any match whose
+    /// span starts before `committed.len()` also ends within it.  The loop
+    /// breaks early once a span starts at or beyond `committed.len()`, since
+    /// matches are sorted by span start.
     ///
     /// `window_file_offset` and `newlines_before_window` are used to compute
     /// the absolute byte offset and 1-based line number for each committed
@@ -1698,22 +1823,25 @@ impl StreamScanner {
         let mut newline_scan_pos: usize = 0;
 
         for &m in matches {
-            // Matches are sorted by start; those at or beyond the committed
-            // region belong to the carry window — stop here.
-            if m.start >= committed.len() {
+            // Matches are sorted by replaced span; those at or beyond the
+            // committed region belong to the carry window — stop here.
+            let (span_start, span_end) = m.span();
+            if span_start >= committed.len() {
                 break;
             }
 
-            // Emit bytes before this match verbatim.
-            output_buf.extend_from_slice(&committed[last_end..m.start]);
+            // Emit bytes before the replaced span verbatim. This includes
+            // the match's own leading context (key names, prefixes); full
+            // matches may overlap, replaced spans never do.
+            output_buf.extend_from_slice(&committed[last_end..span_start]);
 
-            // Advance newline counter from previous scan position to match start,
-            // then emit the match location to the caller.
-            newlines_in_committed += count_newlines(&committed[newline_scan_pos..m.start]);
-            newline_scan_pos = m.start;
+            // Advance newline counter from previous scan position to the
+            // secret, then emit the match location to the caller.
+            newlines_in_committed += count_newlines(&committed[newline_scan_pos..span_start]);
+            newline_scan_pos = span_start;
             on_match(MatchLocation {
                 line: newlines_before_window + newlines_in_committed + 1,
-                byte_offset: window_file_offset + m.start as u64,
+                byte_offset: window_file_offset + span_start as u64,
                 pattern: self.patterns[m.pattern_idx].label.clone(),
             });
 
@@ -1737,26 +1865,16 @@ impl StreamScanner {
                 );
             }
 
-            if let Some((cap_start, cap_end)) = capture {
-                // Pattern has a capture group: replace only the capture group,
-                // emitting the surrounding context bytes of the full match verbatim.
-                // This preserves delimiters, key names, and prefixes that the
-                // pattern uses as anchors to reduce false positives.
-                output_buf.extend_from_slice(&committed[m.start..cap_start]);
-                let secret = String::from_utf8_lossy(&committed[cap_start..cap_end]);
-                let replacement = self.store.get_or_insert(&pattern.category, &secret)?;
-                output_buf.extend_from_slice(replacement.as_bytes());
-                output_buf.extend_from_slice(&committed[cap_end..m.end]);
-            } else {
-                // No capture group (or invalid capture bounds, failed closed
-                // above) — replace the full match (e.g. token-prefix patterns
-                // like `glpat-[...]` where the full match IS the secret).
-                let matched_text = String::from_utf8_lossy(&committed[m.start..m.end]);
-                let replacement = self.store.get_or_insert(&pattern.category, &matched_text)?;
-                output_buf.extend_from_slice(replacement.as_bytes());
-            }
+            // Replace only the span: the capture group when the pattern has
+            // one (surrounding context — delimiters, key names, prefixes the
+            // pattern anchors on — is emitted verbatim as ordinary bytes),
+            // else the full match (e.g. `glpat-[...]`, where the match IS
+            // the secret, or invalid capture bounds, failed closed above).
+            let secret = String::from_utf8_lossy(&committed[span_start..span_end]);
+            let replacement = self.store.get_or_insert(&pattern.category, &secret)?;
+            output_buf.extend_from_slice(replacement.as_bytes());
 
-            last_end = m.end;
+            last_end = span_end;
 
             stats.matches_found += 1;
             stats.replacements_applied += 1;
@@ -1767,6 +1885,77 @@ impl StreamScanner {
         output_buf.extend_from_slice(&committed[last_end..]);
 
         Ok(())
+    }
+}
+
+/// Keyword gates: one ASCII-case-insensitive automaton over every distinct
+/// pattern keyword, and per pattern the indices of its keywords in it.
+fn build_keyword_gates(patterns: &[ScanPattern]) -> Result<(Option<AhoCorasick>, Vec<Vec<usize>>)> {
+    let mut keyword_list: Vec<&str> = Vec::new();
+    let mut keyword_ids: HashMap<&str, usize> = HashMap::new();
+    let mut pattern_keywords: Vec<Vec<usize>> = Vec::with_capacity(patterns.len());
+    for p in patterns {
+        let ids = p
+            .keywords
+            .iter()
+            .map(|k| {
+                *keyword_ids.entry(k.as_str()).or_insert_with(|| {
+                    keyword_list.push(k.as_str());
+                    keyword_list.len() - 1
+                })
+            })
+            .collect();
+        pattern_keywords.push(ids);
+    }
+    if keyword_list.is_empty() {
+        return Ok((None, pattern_keywords));
+    }
+    // A DFA: the keyword set is small (hundreds) and is run over every
+    // window, so trade a little build time for scan throughput.
+    let ac = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .kind(Some(aho_corasick::AhoCorasickKind::DFA))
+        .build(&keyword_list)
+        .map_err(compile_err)?;
+    Ok((Some(ac), pattern_keywords))
+}
+
+/// Second selection pass (see `find_matches`): re-admit each match the first
+/// pass dropped whose replaced span overlaps no replaced span already chosen,
+/// then re-sort `selected` by replaced span.
+fn readmit_deferred(scratch: &mut ScanScratch) {
+    if scratch.deferred.is_empty() {
+        return;
+    }
+    scratch.deferred.sort_unstable_by(|a, b| {
+        let (a0, a1) = a.span();
+        let (b0, b1) = b.span();
+        a0.cmp(&b0)
+            .then_with(|| (b1 - b0).cmp(&(a1 - a0)))
+            .then_with(|| a.pattern_idx.cmp(&b.pattern_idx))
+    });
+    let chosen = scratch.selected.len();
+    let mut p = 0;
+    let mut extra_end = 0;
+    for i in 0..scratch.deferred.len() {
+        let d = scratch.deferred[i];
+        let (ds, de) = d.span();
+        if ds < extra_end {
+            continue;
+        }
+        // First-pass picks are sorted with disjoint spans: skip those ending
+        // at or before `ds`, then test the next one for overlap.
+        while p < chosen && scratch.selected[p].span().1 <= ds {
+            p += 1;
+        }
+        if p < chosen && scratch.selected[p].span().0 < de {
+            continue;
+        }
+        extra_end = de;
+        scratch.selected.push(d);
+    }
+    if scratch.selected.len() > chosen {
+        scratch.selected.sort_unstable_by_key(|m| m.span().0);
     }
 }
 
