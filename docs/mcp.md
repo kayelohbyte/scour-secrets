@@ -18,6 +18,43 @@ SCOUR_SECRETS_BIN=/usr/local/bin/scour-secrets \
 
 ---
 
+## Built-in Server: `scour-secrets mcp`
+
+The `scour-secrets` binary has its own MCP server, built on [rmcp](https://github.com/modelcontextprotocol/rust-sdk) (the official Rust SDK). It offers the same ten tools, parameters, path guards and environment variables as `scour-secrets-mcp`, in one binary with no second program to install or keep in step. Release binaries include it. From source it is the `mcp` cargo feature, which needs Rust 1.88 (the library and CLI still build on 1.86):
+
+```bash
+cargo install scour-secrets --features mcp
+```
+
+Register it with your client the same way as `scour-secrets-mcp`, with `mcp` as the argument. `SCOUR_SECRETS_BIN` is not needed: the server runs its own executable.
+
+```bash
+claude mcp add scour-secrets -- /usr/local/bin/scour-secrets mcp
+```
+
+```json
+{ "mcpServers": { "scour-secrets": { "command": "/usr/local/bin/scour-secrets", "args": ["mcp"] } } }
+```
+
+For the [persistent daemon](#running-as-a-persistent-daemon), replace `scour-secrets-mcp --http` with `scour-secrets mcp --http` in the service definitions. The HTTP behaviour differs from `scour-secrets-mcp` as follows:
+
+| | `scour-secrets mcp` | `scour-secrets-mcp` (Deno) |
+|---|---|---|
+| Protocol | 2026-07-28, plus 2025-11-25 and earlier | whatever TypeScript SDK 1.29 negotiates |
+| HTTP sessions | 2026-07-28 clients are served statelessly; each older client gets its own session, and several clients can connect at once | one session; the daemon exits when it closes and relies on the service manager to restart it |
+| Browser requests | a request with an `Origin` header is refused (`403`), in addition to the `Host` check and the bearer token | bearer token only |
+| Reported version | the crate version | a hardcoded string |
+
+What else is new:
+
+- **Tool annotations.** Each tool says whether it is read-only (`scan`, `test_pattern`, `test_allowlist`, `strip_config_values`, the `list_*` tools) or may write files (`sanitize`, `init`, `build_secrets`), so clients can skip the approval prompt for read-only calls.
+- **Structured results.** Tools that return JSON also return it as `structuredContent` and publish an `outputSchema`. The text content is unchanged, so existing callers are unaffected.
+- **Prompts.** The three `llm_template` templates (`troubleshoot`, `review-config`, `review-security`) are also MCP prompts. Each takes a `path` or `content` argument (plus optional `app` and `namespace`), sanitizes it, and returns the finished prompt.
+
+Every tool call still runs the CLI in a child process with a scrubbed environment: the child can be killed at `SCOUR_SECRETS_MCP_TIMEOUT_MS`, and the memory that held your data goes back to the OS when it exits. Content and test values travel over the child's stdin and passwords over its environment, never its argv.
+
+---
+
 ## Keeping Secrets Out of the Context Window
 
 This is the core purpose of the MCP integration. The `files` parameter takes a **file path**, not file contents. `scour-secrets-mcp` opens and processes the file as a subprocess — raw bytes never enter the MCP transport or the LLM context window. The agent passes a path string and receives sanitized text back. It never sees the original.

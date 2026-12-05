@@ -83,6 +83,7 @@ jobs:
           - "structured"
           - "archive,structured"
           - "cli"                 # full CLI binary (implies archive + structured)
+          - "mcp"                 # CLI + MCP server (needs Rust 1.88; not in default)
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -177,16 +178,25 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.3.3
-      # The server shells out to the `scour-secrets` binary; build it first.
-      - run: cargo build --release --bin scour-secrets
+      # One binary serves both roles: the CLI the Deno server shells out to,
+      # and the Rust server (`scour-secrets mcp`).
+      - run: cargo build --release --bin scour-secrets --features mcp
+      - name: Rust MCP server protocol tests
+        run: cargo test --features mcp --test mcp_server_tests
       - name: Typecheck
         working-directory: mcp
         run: deno task check
-      - name: Run MCP test suite
+      - name: Run MCP test suite (Deno server)
         working-directory: mcp
         run: deno task test
         env:
           SCOUR_SECRETS_BIN: ${{ github.workspace }}/target/release/scour-secrets
+      - name: Run MCP test suite (Rust server)
+        working-directory: mcp
+        run: deno task test
+        env:
+          SCOUR_SECRETS_BIN: ${{ github.workspace }}/target/release/scour-secrets
+          SCOUR_SECRETS_MCP_SERVER_BIN: ${{ github.workspace }}/target/release/scour-secrets
 
   fmt:
     name: Format
@@ -222,6 +232,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          # Audit what the release binaries ship, `mcp` included.
+          arguments: --all-features
 
   semver:
     name: SemVer API compatibility

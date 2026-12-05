@@ -57,7 +57,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
+        # `mcp` adds the `scour-secrets mcp` server (Rust 1.88+, so it is not a
+        # default feature; release builds use stable).
+        run: cargo build --release --features mcp --target ${{ matrix.target }}
 
       - name: Smoke test (Unix)
         if: matrix.native && runner.os != 'Windows'

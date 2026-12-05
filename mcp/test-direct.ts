@@ -16,6 +16,18 @@ import { McpSession, startStdioSession } from "./mcp_client.ts";
 import { scrubEnv } from "./src/env.ts";
 
 const MCP_SCRIPT = join(import.meta.dirname!, "src/index.ts");
+// When set, the suite drives the Rust server (`<bin> mcp`, cargo feature
+// `mcp`) instead of the Deno one, so both are held to the same contract.
+const RUST_SERVER_BIN = Deno.env.get("SCOUR_SECRETS_MCP_SERVER_BIN");
+
+/** Command line that starts the server under test with `extra` arguments. */
+function serverCommand(extra: string[]): { cmd: string; args: string[] } {
+  if (RUST_SERVER_BIN) return { cmd: resolve(RUST_SERVER_BIN), args: ["mcp", ...extra] };
+  return {
+    cmd: Deno.execPath(),
+    args: ["run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", "--allow-net", MCP_SCRIPT, ...extra],
+  };
+}
 // Resolve to absolute so the server can locate the binary even when it runs in
 // a different working directory (cwd override used by file-writing tool tests).
 const SCOUR_SECRETS_BIN = resolve(
@@ -34,7 +46,9 @@ const APPS_DIR = await Deno.makeTempDir({ prefix: "scour-mcp-test-apps-" });
 
 function startSession(extraEnv: Record<string, string> = {}, cwd?: string): Promise<McpSession> {
   return startStdioSession({
-    serverPath: MCP_SCRIPT,
+    serverPath: RUST_SERVER_BIN ? resolve(RUST_SERVER_BIN) : MCP_SCRIPT,
+    serverArgs: RUST_SERVER_BIN ? ["mcp"] : undefined,
+    compiled: Boolean(RUST_SERVER_BIN),
     sanitizeBin: SCOUR_SECRETS_BIN,
     env: { SCOUR_SECRETS_APPS_DIR: APPS_DIR, ...extraEnv },
     cwd,
@@ -53,12 +67,9 @@ async function getFreePort(): Promise<number> {
 }
 
 async function startHttpDaemon(port: number, token: string): Promise<Deno.ChildProcess> {
-  const child = new Deno.Command(Deno.execPath(), {
-    args: [
-      "run",
-      "--allow-run", "--allow-env", "--allow-read", "--allow-write", "--allow-net",
-      MCP_SCRIPT, "--http", String(port),
-    ],
+  const { cmd, args } = serverCommand(["--http", String(port)]);
+  const child = new Deno.Command(cmd, {
+    args,
     stdin: "null", stdout: "null", stderr: "null",
     env: {
       ...Deno.env.toObject(),
@@ -1939,9 +1950,8 @@ await session.close();
 
   // --- default port ---
   await httpTest("--http without port argument defaults to 6277", async () => {
-    const proc = new Deno.Command(Deno.execPath(), {
-      args: ["run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", "--allow-net",
-        MCP_SCRIPT, "--http"],
+    const proc = new Deno.Command(serverCommand(["--http"]).cmd, {
+      args: serverCommand(["--http"]).args,
       stdin: "null", stdout: "null", stderr: "piped",
       env: {
       ...Deno.env.toObject(),
@@ -1960,9 +1970,8 @@ await session.close();
   // --- port validation ---
   await httpTest("--http with invalid port exits non-zero", async () => {
     for (const badPort of ["0", "99999", "abc"]) {
-      const result = await new Deno.Command(Deno.execPath(), {
-        args: ["run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", "--allow-net",
-          MCP_SCRIPT, "--http", badPort],
+      const result = await new Deno.Command(serverCommand(["--http", badPort]).cmd, {
+      args: serverCommand(["--http", badPort]).args,
         stdin: "null", stdout: "null", stderr: "null",
         env: {
       ...Deno.env.toObject(),
@@ -1979,11 +1988,8 @@ await session.close();
   // --- onListen: startup message goes to stderr, not stdout ---
   await httpTest("startup message in stderr, nothing in stdout", async () => {
     const listenPort = await getFreePort();
-    const proc = new Deno.Command(Deno.execPath(), {
-      args: [
-        "run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", "--allow-net",
-        MCP_SCRIPT, "--http", String(listenPort),
-      ],
+    const proc = new Deno.Command(serverCommand(["--http", String(listenPort)]).cmd, {
+      args: serverCommand(["--http", String(listenPort)]).args,
       stdin: "null", stdout: "piped", stderr: "piped",
       env: {
       ...Deno.env.toObject(),
@@ -2008,9 +2014,8 @@ await session.close();
 
   // --- startup without token exits non-zero ---
   await httpTest("refuses to start without SCOUR_SECRETS_MCP_HTTP_TOKEN", async () => {
-    const result = await new Deno.Command(Deno.execPath(), {
-      args: ["run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", "--allow-net",
-        MCP_SCRIPT, "--http", String(port)],
+    const result = await new Deno.Command(serverCommand(["--http", String(port)]).cmd, {
+      args: serverCommand(["--http", String(port)]).args,
       stdin: "null", stdout: "null", stderr: "null",
       env: { ...Deno.env.toObject(), SCOUR_SECRETS_BIN, SCOUR_SECRETS_LOG: "error" }, // no token
     }).output();
@@ -2101,6 +2106,49 @@ await session.close();
 
   // --- session lifecycle (each test owns its own daemon) ---
 
+  if (RUST_SERVER_BIN) {
+    // The Rust server keeps one session per legacy client (and none for
+    // 2026-07-28 clients), so closing a session must NOT stop the daemon.
+    await httpTest("daemon keeps serving after a session is closed (DELETE)", async () => {
+      const p = await getFreePort();
+      const d = await startHttpDaemon(p, token);
+      try {
+        const hs1 = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
+        await hs1.close();
+        const hs2 = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
+        const r = toolText(await hs2.send("tools/call", {
+          name: "sanitize",
+          arguments: { content: "reconnect@example.com" },
+        }));
+        not(r, "reconnect@example.com");
+        await hs2.close();
+      } finally {
+        try { d.kill("SIGTERM"); } catch { /* already exited */ }
+        await d.status.catch(() => {});
+      }
+    });
+
+    await httpTest("two clients can hold sessions at once", async () => {
+      const p = await getFreePort();
+      const d = await startHttpDaemon(p, token);
+      try {
+        const a = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
+        const b = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
+        for (const sess of [a, b]) {
+          const r = toolText(await sess.send("tools/call", {
+            name: "sanitize",
+            arguments: { content: "both@example.com" },
+          }));
+          not(r, "both@example.com");
+        }
+        await a.close();
+        await b.close();
+      } finally {
+        try { d.kill("SIGTERM"); } catch { /* already exited */ }
+        await d.status.catch(() => {});
+      }
+    });
+  } else {
   await httpTest("daemon exits with code 0 when session is closed (DELETE)", async () => {
     const p = await getFreePort();
     const d = await startHttpDaemon(p, token);
@@ -2133,6 +2181,7 @@ await session.close();
       await d2.status.catch(() => {});
     }
   });
+  }
 }
 
 console.log(

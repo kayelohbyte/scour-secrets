@@ -88,6 +88,8 @@ export class McpSession {
 export interface StdioOptions {
   /** Path to the MCP server entrypoint (src/index.ts) or a compiled binary. */
   serverPath: string;
+  /** Arguments for a compiled server (e.g. ["mcp"] for `scour-secrets mcp`). */
+  serverArgs?: string[];
   /** Path to the `scour-secrets` binary the server shells out to. */
   sanitizeBin: string;
   /** Extra environment variables for the server process. */
@@ -105,7 +107,7 @@ export interface StdioOptions {
 export async function startStdioSession(opts: StdioOptions): Promise<McpSession> {
   const command = opts.compiled ? opts.serverPath : Deno.execPath();
   const args = opts.compiled
-    ? []
+    ? (opts.serverArgs ?? [])
     : ["run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", opts.serverPath];
   const child = new Deno.Command(command, {
     args,

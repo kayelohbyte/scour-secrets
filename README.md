@@ -46,6 +46,8 @@ claude mcp add scour-secrets /usr/local/bin/scour-secrets-mcp \
 }
 ```
 
+The `scour-secrets` binary also has the server built in: register `scour-secrets mcp` instead (for Claude Code, `claude mcp add scour-secrets -- /usr/local/bin/scour-secrets mcp`). See [docs/mcp.md](docs/mcp.md#built-in-server-scour-secrets-mcp).
+
 Once connected, the assistant can sanitize inline text or files, scan for leaks without modifying anything, or produce a pre-structured prompt ready for incident triage or config review. See [docs/mcp.md](docs/mcp.md) for the full tool reference, all parameter examples, and setup instructions for Cursor, Neovim, and OpenCode.
 
 ---

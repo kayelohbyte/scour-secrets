@@ -697,6 +697,23 @@ scour-secrets template balanced -o my-secrets.yaml --overwrite
 scour-secrets template k8s -o k8s-secrets.yaml
 ```
 
+### `scour-secrets mcp`
+
+Run the MCP (Model Context Protocol) server. Requires the `mcp` cargo
+feature (included in release binaries; needs Rust 1.88 to build).
+
+```
+scour-secrets mcp [--http [PORT]]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--http [PORT]` | Serve Streamable HTTP on `127.0.0.1:PORT` (default `6277`) instead of stdio. Requires `SCOUR_SECRETS_MCP_HTTP_TOKEN`; clients send `Authorization: Bearer <token>`. |
+| `-h, --help` | Print help. |
+
+Tools, prompts and the environment variables the server reads are described
+in [mcp.md](mcp.md#built-in-server-scour-secrets-mcp).
+
 ### Default Mode — Sanitize
 
 When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern set is loaded automatically. It covers API keys (AWS, GCP, GitHub, Stripe, Slack, OpenAI, Anthropic, HuggingFace, GitLab, SendGrid, npm), JWTs, emails, IPv4/IPv6, UUIDs, MAC addresses, PEM headers, password/secret key=value pairs, and credential URLs — with common allow-patterns so loopback IPs, `localhost`, `example.com`, and similar are never replaced.

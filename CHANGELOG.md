@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Built-in MCP server: `scour-secrets mcp`.** The MCP server now ships
+  inside the `scour-secrets` binary (cargo feature `mcp`, on in release
+  builds; it needs Rust 1.88, so it stays out of the default features while
+  the crate's MSRV is 1.86). It is built on rmcp, the official Rust SDK,
+  speaks protocol 2026-07-28 alongside older revisions, and serves the same
+  tools, parameters and guards as the Deno `scour-secrets-mcp`, which the
+  existing MCP suite now checks against both servers. New: read-only and
+  destructive tool annotations, `structuredContent` with `outputSchema`, the
+  three LLM templates as MCP prompts, and the crate version as the reported
+  server version. Over `--http`, 2026-07-28 clients are served statelessly
+  and older clients each get a session, so a client disconnecting no longer
+  stops the daemon, and requests from browsers (`Origin` header) are
+  refused.
 - **Fuzz leak oracle.** All eight fuzz targets now plant a canary secret in a
   matched field of an always-valid document built around the fuzzer bytes and
   crash if the canary survives into the output — fuzzing now exercises the

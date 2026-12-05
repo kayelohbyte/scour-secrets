@@ -599,6 +599,20 @@ EXAMPLES:\n  \
   scour-secrets test-pattern -s secrets.yaml --json 'value1' 'value2'"
     )]
     TestPattern(TestPatternArgs),
+
+    /// Run the MCP (Model Context Protocol) server.
+    ///
+    /// Serves over stdio by default, which is how MCP clients such as Claude
+    /// Code and Claude Desktop launch local servers. `--http` serves
+    /// Streamable HTTP on 127.0.0.1 instead, behind a bearer token.
+    #[cfg(feature = "mcp")]
+    #[command(after_help = "\
+EXAMPLES:\n  \
+  scour-secrets mcp                     # stdio (configure your MCP client to run this)\n  \
+  SCOUR_SECRETS_MCP_HTTP_TOKEN=... scour-secrets mcp --http        # http://127.0.0.1:6277/mcp\n  \
+  SCOUR_SECRETS_MCP_HTTP_TOKEN=... scour-secrets mcp --http 8080\n\n\
+See docs/mcp.md for the environment variables the server reads.")]
+    Mcp(McpArgs),
 }
 
 #[derive(Parser, Debug)]
@@ -672,6 +686,17 @@ fn parse_format(s: &str) -> Result<SecretsFormat, String> {
             other
         )),
     }
+}
+
+/// Arguments for `scour-secrets mcp`.
+#[cfg(feature = "mcp")]
+#[derive(Parser, Debug)]
+pub(crate) struct McpArgs {
+    /// Serve Streamable HTTP on 127.0.0.1:PORT (default 6277) instead of
+    /// stdio. Requires SCOUR_SECRETS_MCP_HTTP_TOKEN; clients send it as
+    /// `Authorization: Bearer <token>`.
+    #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "6277")]
+    pub(crate) http: Option<u16>,
 }
 
 #[derive(Parser, Debug)]
