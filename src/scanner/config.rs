@@ -32,7 +32,7 @@ pub(super) const REGEX_SET_SIZE_CAP: usize = 256 * 1024 * 1024; // 256 MiB
 /// accidental resource exhaustion.  Literal patterns are exempt: they are
 /// matched by Aho-Corasick, not the `RegexSet` (see
 /// [`MAX_LITERAL_PATTERNS`]).  Override via
-/// [`StreamScanner::new_with_max_patterns`] if needed.
+/// [`StreamScanner::new_with_max_patterns`](super::StreamScanner::new_with_max_patterns) if needed.
 pub(super) const DEFAULT_MAX_PATTERNS: usize = 10_000;
 
 /// Maximum number of literal patterns allowed in a single scanner.
@@ -46,7 +46,7 @@ pub(super) const DEFAULT_MAX_PATTERNS: usize = 10_000;
 pub(super) const MAX_LITERAL_PATTERNS: usize = 500_000;
 
 /// Fixed marker emitted in place of a single match that is longer than the
-/// scanner is willing to buffer (see [`StreamScanner::scan_reader_with_callbacks`]).
+/// scanner is willing to buffer (see [`StreamScanner::scan_reader_with_callbacks`](super::StreamScanner::scan_reader_with_callbacks)).
 ///
 /// Such a match cannot be length-preserved (we never hold all of it in memory),
 /// so the scanner fails closed: it redacts the entire over-long run with this
