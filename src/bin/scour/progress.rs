@@ -39,7 +39,7 @@ pub(crate) struct ProgressContext {
 }
 
 impl ProgressContext {
-    pub(crate) fn detect(log_format: &str) -> Self {
+    pub(crate) fn detect(log_format: crate::cli_args::LogFormat) -> Self {
         let term = env::var("TERM").unwrap_or_default();
         let ci = env::var_os("CI").is_some();
 
@@ -49,7 +49,7 @@ impl ProgressContext {
             stdout_is_output: false, // caller sets this based on CLI output destination
             is_ci: ci,
             term_is_dumb: term.eq_ignore_ascii_case("dumb"),
-            json_logs: log_format == "json",
+            json_logs: log_format == crate::cli_args::LogFormat::Json,
         }
     }
 }

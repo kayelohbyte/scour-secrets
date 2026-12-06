@@ -73,8 +73,8 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         max_mappings: 10_000_000,
         max_structured_size: DEFAULT_MAX_STRUCTURED_FILE_SIZE,
         max_archive_depth: DEFAULT_ARCHIVE_DEPTH,
-        log_format: args.log_format.clone(),
-        log_level: args.log_level.clone(),
+        log_format: args.log_format,
+        log_level: args.log_level,
         progress: if args.findings {
             Some(ProgressMode::Off)
         } else {

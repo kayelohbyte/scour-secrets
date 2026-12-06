@@ -18,11 +18,12 @@ use scour_secrets::{
 use zeroize::Zeroizing;
 
 use crate::cli_args::Cli;
+use crate::cli_args::InputFormat;
 use crate::entropy::{
     entropy_histogram_bytes, entropy_scan_bytes, scanner_fallback, EntropyBuckets, EntropyConfig,
     NullSeekWriter, HISTOGRAM_THRESHOLDS,
 };
-use crate::input::{format_to_ext, is_structured_filename};
+use crate::input::is_structured_filename;
 use crate::progress::{with_progress_scope, SharedProgressReporter};
 
 /// Maximum output size buffered in memory when `--extract-context` is used

@@ -80,9 +80,9 @@ pub(crate) struct SanitizeConfig {
     /// Shannon entropy threshold for high-entropy token detection (`--entropy-threshold`).
     pub(crate) entropy_threshold: Option<f64>,
     /// Log output format: `"human"` or `"json"` (`--log-format`).
-    pub(crate) log_format: Option<String>,
+    pub(crate) log_format: Option<crate::cli_args::LogFormat>,
     /// Log level: off, error, warn, info, debug, trace (`--log-level`).
-    pub(crate) log_level: Option<String>,
+    pub(crate) log_level: Option<crate::cli_args::LogLevel>,
 
     // --- Numeric fields with concrete CLI defaults -----------------------
     /// Streaming chunk size in bytes; default 1 MiB (`--chunk-size`).
@@ -463,12 +463,9 @@ fn show_config_fields(cfg: &SanitizeConfig, config_dir: Option<&Path>) {
     opt("max_context_matches:", cfg.max_context_matches);
     opt(
         "log_format:",
-        cfg.log_format.as_deref().map(|s| s.to_string()),
+        cfg.log_format.map(|f| f.as_str().to_string()),
     );
-    opt(
-        "log_level:",
-        cfg.log_level.as_deref().map(|s| s.to_string()),
-    );
+    opt("log_level:", cfg.log_level.map(|l| l.as_str().to_string()));
     opt("no_progress:", cfg.no_progress);
     opt("quiet:", cfg.quiet);
 }
@@ -641,8 +638,8 @@ quiet: true
         assert_eq!(cfg.max_archive_depth, Some(3));
         assert_eq!(cfg.context_lines, Some(5));
         assert_eq!(cfg.context_keywords, vec!["timeout", "oomkilled"]);
-        assert_eq!(cfg.log_format.as_deref(), Some("json"));
-        assert_eq!(cfg.log_level.as_deref(), Some("debug"));
+        assert_eq!(cfg.log_format, Some(crate::cli_args::LogFormat::Json));
+        assert_eq!(cfg.log_level, Some(crate::cli_args::LogLevel::Debug));
         assert_eq!(cfg.no_progress, Some(true));
         assert_eq!(cfg.quiet, Some(true));
         assert_eq!(cfg_dir, dir.path());

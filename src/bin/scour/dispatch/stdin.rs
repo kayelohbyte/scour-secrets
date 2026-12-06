@@ -9,7 +9,7 @@ impl FileProcessor<'_> {
         let structured_ext = if cli.force_text {
             None
         } else {
-            cli.format.as_deref().and_then(format_to_ext)
+            cli.format.and_then(InputFormat::ext)
         };
 
         let fp = self;

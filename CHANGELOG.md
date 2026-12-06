@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **A malformed profile-matched archive entry now logs a warning** naming
   the entry (never its content) before falling back to the scanner. It used
   to fall back silently.
+- **`-f/--format`, `--log-format` and `--log-level` take a fixed list of
+  values**, shown in `--help` and checked when the command line is parsed,
+  so a typo fails with the valid choices instead of a later error. A bad
+  `log_format` or `log_level` in a settings file now makes that file be
+  ignored with a warning, like any other mistyped key.
 
 ### Removed
 

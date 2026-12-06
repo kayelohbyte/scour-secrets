@@ -178,13 +178,13 @@ mod tests {
         let s = SanitizeConfig {
             threads: Some(8),
             fail_on_match: Some(true),
-            log_level: Some("debug".into()),
+            log_level: Some(crate::cli_args::LogLevel::Debug),
             ..Default::default()
         };
         apply_settings_layer(&mut cli, s);
         assert_eq!(cli.threads, Some(8));
         assert!(cli.fail_on_match);
-        assert_eq!(cli.log_level.as_deref(), Some("debug"));
+        assert_eq!(cli.log_level, Some(crate::cli_args::LogLevel::Debug));
     }
 
     #[test]

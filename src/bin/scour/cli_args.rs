@@ -25,6 +25,121 @@ pub(crate) enum ReportFormat {
 }
 
 // ---------------------------------------------------------------------------
+// Typed option values
+// ---------------------------------------------------------------------------
+
+/// Input format for `-f/--format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum InputFormat {
+    /// Plain text: streaming scanner only.
+    Text,
+    /// JSON.
+    Json,
+    /// JSON Lines (one object per line).
+    #[value(alias = "ndjson")]
+    Jsonl,
+    /// YAML.
+    #[value(alias = "yml")]
+    Yaml,
+    /// XML.
+    Xml,
+    /// Comma-separated values.
+    Csv,
+    /// Tab-separated values.
+    Tsv,
+    /// `key = value` / `key: value` lines.
+    KeyValue,
+    /// TOML.
+    Toml,
+    /// Dotenv (`KEY=value`).
+    Env,
+    /// INI.
+    Ini,
+    /// Log lines.
+    Log,
+}
+
+impl InputFormat {
+    /// File extension that routes content to this format's processor, or
+    /// `None` for plain text.
+    pub(crate) fn ext(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Text => return None,
+            Self::Json => "json",
+            Self::Jsonl => "jsonl",
+            Self::Yaml => "yaml",
+            Self::Xml => "xml",
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
+            Self::KeyValue => "conf",
+            Self::Toml => "toml",
+            Self::Env => "env",
+            Self::Ini => "ini",
+            Self::Log => "log",
+        })
+    }
+
+    /// Whether `key: value` lines of this format use `:` as the delimiter.
+    pub(crate) fn colon_delimited(self) -> bool {
+        matches!(self, Self::Yaml | Self::Json | Self::Jsonl)
+    }
+}
+
+/// Log output format for `--log-format` and the settings key `log_format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LogFormat {
+    /// Compact human-readable lines.
+    #[default]
+    Human,
+    /// One JSON object per line, for SIEM ingestion.
+    Json,
+}
+
+/// Log level for `--log-level` and the settings key `log_level`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum LogLevel {
+    /// No log output.
+    Off,
+    /// Errors only.
+    Error,
+    /// Warnings and errors.
+    #[default]
+    Warn,
+    /// Progress information.
+    Info,
+    /// Debugging detail.
+    Debug,
+    /// Everything.
+    Trace,
+}
+
+impl LogFormat {
+    /// The value's command-line spelling.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl LogLevel {
+    /// The `tracing` filter directive for this level.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // CLI definition
 // ---------------------------------------------------------------------------
 
@@ -110,9 +225,8 @@ pub(crate) struct Cli {
     /// data from stdin. A file whose own extension already maps to a structured
     /// format keeps that format, so this never forces an accompanying
     /// `.yaml`/`.csv`/… file to be misparsed as the stdin format.
-    /// Values: text, json, jsonl, yaml, xml, csv, key-value, toml, env, ini, log.
-    #[arg(short = 'f', long, value_name = "FMT")]
-    pub(crate) format: Option<String>,
+    #[arg(short = 'f', long, value_enum, value_name = "FMT")]
+    pub(crate) format: Option<InputFormat>,
 
     /// Scan and report matches without writing output.
     #[arg(short = 'n', long)]
@@ -234,14 +348,13 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "N", default_value_t = DEFAULT_ARCHIVE_DEPTH, hide = true)]
     pub(crate) max_archive_depth: u32,
 
-    /// Log output format: "human" (default) or "json" (for SIEM ingestion).
-    #[arg(long, value_name = "FMT")]
-    pub(crate) log_format: Option<String>,
+    /// Log output format (default: human).
+    #[arg(long, value_enum, value_name = "FMT")]
+    pub(crate) log_format: Option<LogFormat>,
 
-    /// Log level: off, error, warn (default), info, debug, or trace.
-    /// Overrides SCOUR_SECRETS_LOG when both are set.
-    #[arg(long, value_name = "LEVEL")]
-    pub(crate) log_level: Option<String>,
+    /// Log level (default: warn). SCOUR_SECRETS_LOG, when set, takes precedence.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    pub(crate) log_level: Option<LogLevel>,
 
     /// Progress display mode: auto (default), on, or off.
     #[arg(long, value_enum, value_name = "MODE")]
@@ -438,12 +551,12 @@ impl Cli {
         }
     }
 
-    pub(crate) fn effective_log_format(&self) -> &str {
-        self.log_format.as_deref().unwrap_or("human")
+    pub(crate) fn effective_log_format(&self) -> LogFormat {
+        self.log_format.unwrap_or_default()
     }
 
-    pub(crate) fn effective_log_level(&self) -> &str {
-        self.log_level.as_deref().unwrap_or("warn")
+    pub(crate) fn effective_log_level(&self) -> LogLevel {
+        self.log_level.unwrap_or_default()
     }
 }
 
@@ -796,13 +909,13 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_name = "N")]
     pub(crate) threads: Option<usize>,
 
-    /// Log format: "human" (default) or "json".
-    #[arg(long, value_name = "FMT")]
-    pub(crate) log_format: Option<String>,
+    /// Log output format (default: human).
+    #[arg(long, value_enum, value_name = "FMT")]
+    pub(crate) log_format: Option<LogFormat>,
 
-    /// Log level: off, error, warn (default), info, debug, or trace.
-    #[arg(long, value_name = "LEVEL")]
-    pub(crate) log_level: Option<String>,
+    /// Log level (default: warn). SCOUR_SECRETS_LOG, when set, takes precedence.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    pub(crate) log_level: Option<LogLevel>,
 
     /// Progress display mode: auto (default), on, or off.
     #[arg(long, value_enum, value_name = "MODE")]

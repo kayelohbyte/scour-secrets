@@ -10,7 +10,7 @@ use super::*;
 /// `--format` — which a piped stdin *requires* — from silently forcing an
 /// accompanying `.yaml`/`.csv`/… file to be parsed as the stdin format, which
 /// would produce no structured edits and leak that file's escaped values.
-fn effective_file_format_name(input: &Path, cli_format: Option<&str>) -> String {
+fn effective_file_format_name(input: &Path, cli_format: Option<InputFormat>) -> String {
     // The full path (not just the basename) so profile `include` globs with a
     // path component — `group_vars/*.yml`, `.aws/credentials`,
     // `.circleci/config.yml` — match here exactly as they do in the phase
@@ -24,7 +24,8 @@ fn effective_file_format_name(input: &Path, cli_format: Option<&str>) -> String 
         return real;
     }
     match cli_format {
-        Some(fmt) => format_to_ext(fmt)
+        Some(fmt) => fmt
+            .ext()
             .map(|ext| format!("override.{ext}"))
             .unwrap_or(real),
         None => real,
@@ -57,7 +58,7 @@ impl FileProcessor<'_> {
             return Ok(false);
         }
 
-        let filename = effective_file_format_name(input, cli.format.as_deref());
+        let filename = effective_file_format_name(input, cli.format);
 
         // Structured-eligible if the extension is inherently structured OR a
         // loaded profile explicitly targets this file (e.g. a bundle declaring
@@ -144,7 +145,7 @@ impl FileProcessor<'_> {
             return Ok(());
         }
 
-        let filename = effective_file_format_name(input, cli.format.as_deref());
+        let filename = effective_file_format_name(input, cli.format);
 
         // Mirror the output pass: a file is structured-eligible if its extension
         // is structured OR a loaded profile explicitly targets it (custom

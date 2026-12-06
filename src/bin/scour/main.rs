@@ -170,8 +170,8 @@ mod tests {
         HOOK_MARKER,
     };
     use crate::input::{
-        cli_writes_to_stdout, file_inputs, format_to_ext, has_stdin_input, plan_input_targets,
-        validate_args, InputTarget,
+        cli_writes_to_stdout, file_inputs, has_stdin_input, plan_input_targets, validate_args,
+        InputTarget,
     };
     use crate::progress::{ProgressContext, ProgressMode, ProgressPolicy};
     use crate::scanner_builder::build_default_patterns;
@@ -275,7 +275,7 @@ mod tests {
         assert_eq!(cli.output.unwrap(), PathBuf::from("out.txt"));
         assert!(cli.dry_run);
         assert!(cli.deterministic);
-        assert_eq!(cli.format.unwrap(), "json");
+        assert_eq!(cli.format, Some(crate::cli_args::InputFormat::Json));
     }
 
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         assert_eq!(cli.chunk_size, 4096);
         assert_eq!(cli.threads, Some(4));
         assert_eq!(cli.max_mappings, 500);
-        assert_eq!(cli.format.unwrap(), "yaml");
+        assert_eq!(cli.format, Some(crate::cli_args::InputFormat::Yaml));
         assert_eq!(cli.output.unwrap(), PathBuf::from("output.log"));
     }
 
@@ -535,14 +535,14 @@ mod tests {
     }
 
     #[test]
-    fn format_to_ext_mapping() {
-        assert_eq!(format_to_ext("json"), Some("json"));
-        assert_eq!(format_to_ext("yaml"), Some("yaml"));
-        assert_eq!(format_to_ext("xml"), Some("xml"));
-        assert_eq!(format_to_ext("csv"), Some("csv"));
-        assert_eq!(format_to_ext("key-value"), Some("conf"));
-        assert_eq!(format_to_ext("text"), None);
-        assert_eq!(format_to_ext("unknown"), None);
+    fn input_format_ext_mapping() {
+        use crate::cli_args::InputFormat;
+        assert_eq!(InputFormat::Json.ext(), Some("json"));
+        assert_eq!(InputFormat::Yaml.ext(), Some("yaml"));
+        assert_eq!(InputFormat::Xml.ext(), Some("xml"));
+        assert_eq!(InputFormat::Csv.ext(), Some("csv"));
+        assert_eq!(InputFormat::KeyValue.ext(), Some("conf"));
+        assert_eq!(InputFormat::Text.ext(), None);
     }
 
     #[test]
@@ -656,19 +656,38 @@ mod tests {
     }
 
     #[test]
-    fn validate_args_rejects_invalid_format() {
-        let mut cli = real_file_cli();
-        cli.format = Some("notaformat".into());
-        let err = validate_args(&cli).unwrap_err();
-        assert!(err.contains("invalid --format"), "got: {err}");
-    }
-
-    #[test]
-    fn validate_args_rejects_invalid_log_format() {
-        let mut cli = real_file_cli();
-        cli.log_format = Some("xml".into());
-        let err = validate_args(&cli).unwrap_err();
-        assert!(err.contains("invalid --log-format"), "got: {err}");
+    fn cli_rejects_unknown_typed_values() {
+        use crate::cli_args::{InputFormat, LogFormat, LogLevel};
+        for (flag, bad) in [
+            ("--format", "notaformat"),
+            ("--log-format", "xml"),
+            ("--log-level", "verbose"),
+        ] {
+            let err = Cli::try_parse_from(["scour-secrets", flag, bad, "f.txt"]).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue, "{flag}");
+            let scan = Cli::try_parse_from(["scour-secrets", "scan", flag, bad, "f.txt"]);
+            if flag != "--format" {
+                assert_eq!(
+                    scan.unwrap_err().kind(),
+                    clap::error::ErrorKind::InvalidValue,
+                    "scan {flag}"
+                );
+            }
+        }
+        let cli = Cli::try_parse_from([
+            "scour-secrets",
+            "-f",
+            "yml",
+            "--log-format",
+            "json",
+            "--log-level",
+            "debug",
+            "f.txt",
+        ])
+        .unwrap();
+        assert_eq!(cli.format, Some(InputFormat::Yaml));
+        assert_eq!(cli.log_format, Some(LogFormat::Json));
+        assert_eq!(cli.log_level, Some(LogLevel::Debug));
     }
 
     #[test]

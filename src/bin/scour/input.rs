@@ -8,38 +8,19 @@ use tracing::{info, warn};
 use scour_secrets::ArchiveFormat;
 
 use crate::apps::{builtin_app_names, user_apps_dir, validate_app_name, BUILTIN_APPS};
-use crate::cli_args::Cli;
+use crate::cli_args::{Cli, LogFormat, LogLevel};
 use crate::scanner_builder::build_scan_config;
 
-/// All format names accepted by `--format`. Must stay in sync with the
-/// format-parsing logic in `ProcessorRegistry`.
-pub(crate) const VALID_FORMATS: &[&str] = &[
-    "text",
-    "json",
-    "jsonl",
-    "ndjson",
-    "yaml",
-    "yml",
-    "xml",
-    "csv",
-    "tsv",
-    "key-value",
-    "toml",
-    "env",
-    "ini",
-    "log",
-];
-
 /// Initialise the `tracing` subscriber based on the `--log-format` flag.
-pub(crate) fn init_logging(log_format: &str, log_level: &str) {
+pub(crate) fn init_logging(log_format: LogFormat, log_level: LogLevel) {
     use tracing_subscriber::fmt;
     use tracing_subscriber::EnvFilter;
 
-    let filter =
-        EnvFilter::try_from_env("SCOUR_SECRETS_LOG").unwrap_or_else(|_| EnvFilter::new(log_level));
+    let filter = EnvFilter::try_from_env("SCOUR_SECRETS_LOG")
+        .unwrap_or_else(|_| EnvFilter::new(log_level.as_str()));
 
     match log_format {
-        "json" => {
+        LogFormat::Json => {
             let _ = fmt()
                 .json()
                 .with_env_filter(filter)
@@ -47,7 +28,7 @@ pub(crate) fn init_logging(log_format: &str, log_level: &str) {
                 .with_writer(io::stderr)
                 .try_init();
         }
-        _ => {
+        LogFormat::Human => {
             let _ = fmt()
                 .compact()
                 .with_env_filter(filter)
@@ -105,23 +86,6 @@ pub(crate) fn file_inputs(cli: &Cli) -> Vec<&PathBuf> {
 }
 
 /// Map the `--format` value to extension-like string for structured processor lookup.
-pub(crate) fn format_to_ext(fmt: &str) -> Option<&str> {
-    match fmt {
-        "json" => Some("json"),
-        "jsonl" | "ndjson" => Some("jsonl"),
-        "yaml" | "yml" => Some("yaml"),
-        "xml" => Some("xml"),
-        "csv" => Some("csv"),
-        "tsv" => Some("tsv"),
-        "key-value" | "key_value" | "kv" => Some("conf"),
-        "toml" => Some("toml"),
-        "env" => Some("env"),
-        "ini" => Some("ini"),
-        "log" => Some("log"),
-        _ => None,
-    }
-}
-
 /// Returns `true` if `filename` should be processed by a structured processor
 /// rather than the streaming scanner.  Checks both the extension and `.env`-style
 /// dot-prefixed names.
@@ -451,7 +415,7 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
             }
             let excluded = before - files.len();
             info!(dir = %input.display(), files = files.len(), excluded, "expanding directory input");
-            if cli.effective_log_format() != "json" {
+            if cli.effective_log_format() != LogFormat::Json {
                 if excluded > 0 {
                     eprintln!(
                         "  {} files in {} ({} excluded)",
@@ -717,16 +681,6 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
         }
     }
 
-    if let Some(ref fmt) = cli.format {
-        if !VALID_FORMATS.contains(&fmt.as_str()) {
-            return Err(format!(
-                "invalid --format '{}': must be one of: {}",
-                fmt,
-                VALID_FORMATS.join(", ")
-            ));
-        }
-    }
-
     if let Some(ref sf) = cli.secrets_file {
         if !sf.exists() && !cli.deterministic {
             return Err(format!("secrets file not found: {}", sf.display()));
@@ -756,23 +710,6 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
     }
     if cli.max_archive_depth == 0 {
         return Err("--max-archive-depth must be ≥ 1".into());
-    }
-
-    if !matches!(cli.effective_log_format(), "human" | "json") {
-        return Err(format!(
-            "invalid --log-format '{}': must be 'human' or 'json'",
-            cli.effective_log_format()
-        ));
-    }
-
-    if !matches!(
-        cli.effective_log_level(),
-        "off" | "error" | "warn" | "info" | "debug" | "trace"
-    ) {
-        return Err(format!(
-            "invalid --log-level '{}': must be one of off, error, warn, info, debug, trace",
-            cli.effective_log_level()
-        ));
     }
 
     if cli.progress_interval_ms == 0 {

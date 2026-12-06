@@ -53,9 +53,8 @@ mod resources;
 /// inputs, mirroring how processor dispatch treats `--format`.
 fn default_strip_delimiter(
     path: Option<&std::path::Path>,
-    forced_format: Option<&str>,
+    forced_format: Option<crate::cli_args::InputFormat>,
 ) -> &'static str {
-    let colon_format = |f: &str| matches!(f, "yaml" | "json" | "jsonl");
     if let Some(ext) = path.and_then(|p| p.extension()).and_then(|e| e.to_str()) {
         if matches!(
             ext.to_ascii_lowercase().as_str(),
@@ -64,7 +63,9 @@ fn default_strip_delimiter(
             return ":";
         }
     }
-    if path.is_none_or(|p| p.extension().is_none()) && forced_format.is_some_and(colon_format) {
+    if path.is_none_or(|p| p.extension().is_none())
+        && forced_format.is_some_and(|f| f.colon_delimited())
+    {
         return ":";
     }
     "="
@@ -308,7 +309,7 @@ pub(crate) fn run_sanitize(
                         String::from_utf8_lossy(&buf).into_owned(),
                         output.as_deref(),
                         "stdin".to_string(),
-                        default_strip_delimiter(None, cli.format.as_deref()),
+                        default_strip_delimiter(None, cli.format),
                     )
                 }
                 InputTarget::File { input, output } => {
@@ -318,7 +319,7 @@ pub(crate) fn run_sanitize(
                         text,
                         Some(output.as_path()),
                         input.display().to_string(),
-                        default_strip_delimiter(Some(input), cli.format.as_deref()),
+                        default_strip_delimiter(Some(input), cli.format),
                     )
                 }
             };
