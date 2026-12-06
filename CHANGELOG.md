@@ -22,10 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Entropy detection is never skipped silently.** Content that cannot be
   buffered (a structured file over `--max-structured-size` handled by a
   streaming processor, a file over 256 MiB written to stdout, an archive
-  entry of unknown size or over the 256 MiB cap) now logs a warning naming
-  it when entropy detection is on. With `--strict` the run fails instead.
-  A `.gz` archive entry that turns out not to be gzip now gets entropy
-  detection like any other small entry.
+  entry over the 256 MiB cap) now logs a warning naming it when entropy
+  detection is on. With `--strict` the run fails instead. Archive entries
+  of unknown size, including ones over `--max-structured-size`, are now
+  buffered up to that cap so entropy detection runs on them; they used to
+  stream without it. A `.gz` archive entry that turns out not to be
+  gzip now gets entropy detection like any other small entry.
 - **One label and one count rule for structured values.** A value a
   profile discovered is reported as `profile-discovered:<category>`
   everywhere; the per-file pass used to report the same value as

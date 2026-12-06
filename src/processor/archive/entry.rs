@@ -180,8 +180,10 @@ impl ArchiveProcessor {
                         SanitizeError::ArchiveError(format!("read entry '{filename}': {e}"))
                     })?;
                 if content.len() as u64 > limit {
-                    let mut chained = io::Cursor::new(content).chain(reader);
-                    return self.scan_streaming(filename, &mut chained, writer, stats);
+                    // Too big for the structured pass, but entropy detection
+                    // can still run if the entry fits its own buffer.
+                    return self
+                        .scan_with_entropy_if_it_fits(filename, content, reader, writer, stats);
                 }
 
                 stats.total_input_bytes += content.len() as u64;
@@ -247,14 +249,13 @@ impl ArchiveProcessor {
         // No profile (or entry too large) → streaming scanner.
         //
         // Entropy detection needs whole tokens, so it can't run on the
-        // chunked stream. When configured, buffer entries whose size hint
-        // fits the cap; hintless or over-cap entries stream without it
-        // (buffering on a bad hint would consume the reader with no way to
-        // fall back).
+        // chunked stream. When configured, buffer any entry that fits the
+        // cap, hinted or not; an entry the hint already puts over the cap
+        // streams without it.
         if !self.entropy_configs.is_empty()
-            && entry_size_hint.is_some_and(|sz| sz <= STRUCTURED_ENTRY_SIZE)
+            && entry_size_hint.is_none_or(|sz| sz <= STRUCTURED_ENTRY_SIZE)
         {
-            return self.scan_buffered_with_entropy(filename, reader, writer, stats);
+            return self.scan_with_entropy_if_it_fits(filename, Vec::new(), reader, writer, stats);
         }
 
         // F-02 fix: stream directly from reader → scanner → writer
@@ -271,11 +272,12 @@ impl ArchiveProcessor {
         writer: &mut dyn Write,
         stats: &mut ArchiveStats,
     ) -> Result<()> {
-        // Entropy needs the whole entry in memory; every caller reaches this
-        // only for entries it could not buffer (size unknown or over the cap).
+        // Entropy needs the whole entry in memory. Callers buffer every entry
+        // that fits the 256 MiB cap when entropy is on, so reaching this with
+        // entropy on means the entry is over that cap.
         self.pipeline().entropy_skipped(
             filename,
-            "entry size unknown or over the in-memory cap, streamed without buffering",
+            "entry over the 256 MiB in-memory cap, streamed without buffering",
         )?;
         let mut counting_r = CountingReader::new(reader);
         let mut counting_w = CountingWriter::new(writer);
@@ -347,12 +349,7 @@ impl ArchiveProcessor {
             // Not gzip after all: sanitize the raw bytes like any other entry.
             // They are already in memory, so entropy can still run.
             if !self.entropy_configs.is_empty() {
-                return self.scan_buffered_with_entropy(
-                    filename,
-                    &mut &compressed[..],
-                    writer,
-                    stats,
-                );
+                return self.scan_content_with_entropy(filename, &compressed, writer, stats);
             }
             return self.scan_streaming(filename, &mut &compressed[..], writer, stats);
         };
@@ -394,17 +391,43 @@ impl ArchiveProcessor {
         Ok(())
     }
 
-    /// Buffered scanner + entropy pass for one file entry (used when entropy
-    /// detection is configured and the entry's size hint fits the cap).
-    pub(super) fn scan_buffered_with_entropy(
+    /// Buffer the rest of an entry (after `prefix`, the bytes already read)
+    /// up to the 256 MiB cap and scan it with entropy detection; an entry
+    /// over the cap streams instead, with every byte already read put back
+    /// in front of the rest.
+    fn scan_with_entropy_if_it_fits(
         &self,
         filename: &str,
+        mut content: Vec<u8>,
         reader: &mut dyn Read,
         writer: &mut dyn Write,
         stats: &mut ArchiveStats,
     ) -> Result<()> {
-        let content = read_bounded(reader, STRUCTURED_ENTRY_SIZE, filename)?;
-        let (output, mut scan_stats) = self.scanner.scan_bytes(&content)?;
+        if self.entropy_configs.is_empty() {
+            let mut chained = io::Cursor::new(content).chain(reader);
+            return self.scan_streaming(filename, &mut chained, writer, stats);
+        }
+        let room = (STRUCTURED_ENTRY_SIZE + 1).saturating_sub(content.len() as u64);
+        (&mut *reader)
+            .take(room)
+            .read_to_end(&mut content)
+            .map_err(|e| SanitizeError::ArchiveError(format!("read entry '{filename}': {e}")))?;
+        if content.len() as u64 > STRUCTURED_ENTRY_SIZE {
+            let mut chained = io::Cursor::new(content).chain(reader);
+            return self.scan_streaming(filename, &mut chained, writer, stats);
+        }
+        self.scan_content_with_entropy(filename, &content, writer, stats)
+    }
+
+    /// Scanner + entropy pass over an entry already in memory.
+    fn scan_content_with_entropy(
+        &self,
+        filename: &str,
+        content: &[u8],
+        writer: &mut dyn Write,
+        stats: &mut ArchiveStats,
+    ) -> Result<()> {
+        let (output, mut scan_stats) = self.scanner.scan_bytes(content)?;
         let output = self.apply_entropy(output, &mut scan_stats)?;
         stats.scanner_fallback += 1;
         stats.total_input_bytes += content.len() as u64;

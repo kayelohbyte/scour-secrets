@@ -145,7 +145,7 @@ fn entropy_configs_apply_to_archive_entries() {
 }
 
 /// Entropy only runs over buffered entries. An entry streamed instead
-/// (`hint`: size unknown, or over the in-memory cap) must not skip entropy
+/// (`hint`: over the 256 MiB entropy cap) must not skip entropy
 /// silently: strict fails naming the entry, non-strict still sanitizes.
 fn entropy_skip_is_reported(hint: Option<u64>) {
     let entropy = || {
@@ -197,9 +197,53 @@ fn entropy_skip_is_reported(hint: Option<u64>) {
     );
 }
 
+/// Entries with no size hint (zip streams, gzip members) are buffered up to
+/// the 256 MiB entropy cap like hinted ones, so entropy runs on them instead
+/// of being reported as skipped. This holds with and without a matching
+/// profile, and when the entry is over `--max-structured-size` but still fits
+/// the entropy buffer.
+fn hintless_entry_gets_entropy(proc: ArchiveProcessor, name: &str, data: &[u8]) {
+    let secret = "FLwnxzdPdfIwcrav7PpjWEoYEc55HAcl2Aad0w8rfSsUvYoJHOlqlngm5UzH1zKJ";
+    assert!(String::from_utf8_lossy(data).contains(secret));
+    let proc = proc
+        .with_entropy_configs(vec![crate::EntropyConfig {
+            min_length: 40,
+            charset: crate::EntropyCharset::Base64,
+            ..Default::default()
+        }])
+        .with_strict(true);
+    let mut out = Vec::new();
+    let mut stats = ArchiveStats::default();
+    proc.sanitize_entry(name, &mut &data[..], &mut out, &mut stats, None, 0)
+        .unwrap_or_else(|e| panic!("{name}: entropy must run, not be skipped: {e}"));
+    let text = String::from_utf8_lossy(&out);
+    assert!(!text.contains(secret), "{name}: {text}");
+    assert_eq!(
+        stats.file_scan_stats[name].pattern_counts["high_entropy_token"], 1,
+        "{name}"
+    );
+}
+
 #[test]
-fn entropy_skip_is_reported_for_hintless_entries() {
-    entropy_skip_is_reported(None);
+fn entropy_runs_on_hintless_entries_without_a_profile() {
+    hintless_entry_gets_entropy(
+        make_archive_processor(),
+        "logs/app.log",
+        b"token FLwnxzdPdfIwcrav7PpjWEoYEc55HAcl2Aad0w8rfSsUvYoJHOlqlngm5UzH1zKJ\n",
+    );
+}
+
+#[test]
+fn entropy_runs_on_hintless_entries_over_the_structured_limit() {
+    let data = format!(
+        r#"{{"note":"FLwnxzdPdfIwcrav7PpjWEoYEc55HAcl2Aad0w8rfSsUvYoJHOlqlngm5UzH1zKJ","pad":"{}"}}"#,
+        " ".repeat(200)
+    );
+    hintless_entry_gets_entropy(
+        make_archive_processor().with_max_structured_size(64),
+        "big.json",
+        data.as_bytes(),
+    );
 }
 
 #[test]
