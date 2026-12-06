@@ -386,6 +386,7 @@ pub(crate) fn run_sanitize(
         entropy_configs: &entropy_configs,
         entropy_histogram_acc: entropy_histogram_acc.as_ref(),
         full_store_pass: false,
+        augmented: None,
     };
 
     let mut had_matches = false;
@@ -523,9 +524,12 @@ pub(crate) fn run_sanitize(
     // `full_store_pass`, building each file's format-preserving scanner from the
     // now fully-populated store (including stdin's values). Sequential, in
     // command-line order, to keep first-writer-wins deterministic for any
-    // base-pattern/entropy values these files contribute.
+    // base-pattern/entropy values these files contribute. A file that skips
+    // the structured pass (parse failure, oversized) is scanned with the
+    // augmented scanner, so it still gets every discovered value.
     let full_fp = FileProcessor {
         full_store_pass: true,
+        augmented: Some(&augmented_scanner),
         ..base_fp
     };
     for target in phase1_targets {

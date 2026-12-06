@@ -54,11 +54,23 @@ pub(crate) struct FileProcessor<'a> {
     /// the output pass that runs after the discovery pre-pass has populated the
     /// store; the discovery pass itself uses the per-file delta.
     pub(crate) full_store_pass: bool,
+    /// Scanner for content sanitized *without* the structured pass (no
+    /// profile, a parse failure, an oversized file). `None` means
+    /// [`scanner`](Self::scanner). The structured output pass keeps the base
+    /// scanner in `scanner` (the format-preserving scanner is derived from
+    /// it) and sets this to the run's augmented scanner, so a file that falls
+    /// back still gets every value discovered elsewhere in the run.
+    pub(crate) augmented: Option<&'a Arc<StreamScanner>>,
 }
 
 use scour_secrets::entropy::merge_entropy_counts;
 
 impl<'a> FileProcessor<'a> {
+    /// The scanner for content that skips the structured pass.
+    pub(crate) fn plain_scanner(&self) -> &'a Arc<StreamScanner> {
+        self.augmented.unwrap_or(self.scanner)
+    }
+
     /// The shared per-content pipeline for this run.
     pub(crate) fn pipeline(&self) -> ContentPipeline<'a> {
         ContentPipeline {

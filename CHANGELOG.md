@@ -42,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   value such as `8080` or `2026` found by a profile became a literal for
   every file in the run, rewriting ports and years in unrelated logs. The
   run-wide scanner now uses the same seeding rule as the per-file pass.
+- **A structured file that falls back to the scanner keeps discovered
+  values redacted.** When a profile-matched file failed to parse, or was
+  over `--max-structured-size`, it was scanned without the values
+  discovered in the run's other files, so a password found in `good.yaml`
+  leaked from a malformed `bad.yaml`.
 - **Help texts:** the `encrypt`/`decrypt` examples passed a value to the
   `--password` switch; `scan --report` and `scan --allow` described
   behaviour the default mode does not have; `init-hook` named the wrong

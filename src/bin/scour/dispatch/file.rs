@@ -487,7 +487,7 @@ impl FileProcessor<'_> {
                     )
                 }
                 None => {
-                    let (out, stats) = scanner_fallback(fp.scanner, &input_bytes)?;
+                    let (out, stats) = scanner_fallback(fp.plain_scanner(), &input_bytes)?;
                     (out, "scanner".into(), Some(stats), 0)
                 }
             };
@@ -536,7 +536,7 @@ impl FileProcessor<'_> {
                 let (stats, locs, locs_truncated) = if entropy_active {
                     let mut buf: Vec<u8> = Vec::new();
                     let (mut s, locs, tr) = scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         &mut buf,
                         Some(sz),
@@ -552,7 +552,7 @@ impl FileProcessor<'_> {
                     (s, locs, tr)
                 } else {
                     scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         io::sink(),
                         Some(sz),
@@ -590,7 +590,7 @@ impl FileProcessor<'_> {
                     );
                     let mut buf: Vec<u8> = Vec::new();
                     let (mut stats, locs, locs_truncated) = scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         &mut buf,
                         Some(file_size(input)?),
@@ -634,7 +634,7 @@ impl FileProcessor<'_> {
                     let mut atomic_writer = AtomicFileWriter::new(out_path)
                         .map_err(|e| format!("failed to create output: {e}"))?;
                     let (stats, locs, locs_truncated) = scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         &mut atomic_writer,
                         Some(file_size(input)?),
@@ -686,7 +686,7 @@ impl FileProcessor<'_> {
                 );
                 let mut buf: Vec<u8> = Vec::new();
                 let (mut stats, locs, locs_truncated) = scan_with_locations(
-                    fp.scanner,
+                    fp.plain_scanner(),
                     reader,
                     &mut buf,
                     Some(sz),
@@ -728,7 +728,7 @@ impl FileProcessor<'_> {
                 );
                 let writer = BufWriter::new(io::stdout().lock());
                 let (stats, locs, locs_truncated) = scan_with_locations(
-                    fp.scanner,
+                    fp.plain_scanner(),
                     reader,
                     writer,
                     Some(sz),

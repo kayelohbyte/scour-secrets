@@ -155,6 +155,42 @@ fn run_wide_seeding_skips_four_digit_values() {
 }
 
 // ---------------------------------------------------------------------------
+// Structured fallback
+// ---------------------------------------------------------------------------
+
+/// A value discovered in one structured file must be redacted in another
+/// profile-matched file that fails to parse and falls back to the scanner.
+#[test]
+fn fallback_for_malformed_file_uses_discovered_values() {
+    let ws = Workspace::new();
+    ws.write("good.yaml", &format!("password: {CANARY}\n"));
+    ws.write("bad.yaml", &malformed_yaml());
+    let out = ws.run(&["good.yaml", "bad.yaml"], &[]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    for name in ["good-sanitized.yaml", "bad-sanitized.yaml"] {
+        let text = ws.output(name);
+        assert!(!text.contains(CANARY), "{name} leaked: {text}");
+    }
+}
+
+/// The same for a profile-matched file over `--max-structured-size`, which
+/// skips the structured pass without a streaming processor.
+#[test]
+fn oversized_structured_file_uses_discovered_values() {
+    let ws = Workspace::new();
+    ws.write("good.yaml", &format!("password: {CANARY}\n"));
+    let big = format!("# {}\nnote: {CANARY}\n", "x".repeat(200));
+    ws.write("big.yaml", &big);
+    let out = ws.run(
+        &["good.yaml", "big.yaml"],
+        &["--max-structured-size", "100"],
+    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let text = ws.output("big-sanitized.yaml");
+    assert!(!text.contains(CANARY), "leaked: {text}");
+}
+
+// ---------------------------------------------------------------------------
 // Archive entries
 // ---------------------------------------------------------------------------
 
