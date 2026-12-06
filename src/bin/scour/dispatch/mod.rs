@@ -346,41 +346,6 @@ fn file_size(path: &Path) -> Result<u64, String> {
         .map_err(|e| format!("failed to stat {}: {e}", path.display()))
 }
 
-fn try_structured_processing(
-    content: &[u8],
-    filename: &str,
-    registry: &Arc<ProcessorRegistry>,
-    store: &Arc<MappingStore>,
-    profiles: &[FileTypeProfile],
-) -> Option<Result<Vec<u8>, String>> {
-    let profile = profiles.iter().find(|p| p.matches_filename(filename))?;
-    match registry.process(content, profile, store) {
-        Ok(Some(result)) => Some(Ok(result)),
-        Ok(None) => None,
-        Err(e) => Some(Err(e.to_string())),
-    }
-}
-
-/// Span-based structured processing: returns `Some(Ok(edited_bytes))` when a
-/// profile matches *and* its processor supports byte-span edits (field values
-/// replaced in place, format-preserving and leak-free); `None` when no profile
-/// matches or the processor doesn't support edits (caller falls back to
-/// [`try_structured_processing`]); `Some(Err)` on parse failure.
-fn try_structured_edits(
-    content: &[u8],
-    filename: &str,
-    registry: &Arc<ProcessorRegistry>,
-    store: &Arc<MappingStore>,
-    profiles: &[FileTypeProfile],
-) -> Option<Result<(Vec<u8>, usize), String>> {
-    let profile = profiles.iter().find(|p| p.matches_filename(filename))?;
-    match registry.process_to_edits(content, profile, store) {
-        Ok(Some(result)) => Some(Ok(result)),
-        Ok(None) => None,
-        Err(e) => Some(Err(e.to_string())),
-    }
-}
-
 /// The structured pass for one buffered input, through the shared pipeline.
 /// See [`ContentPipeline::structured_base`].
 pub(crate) fn structured_base_bytes(

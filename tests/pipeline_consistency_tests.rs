@@ -324,4 +324,61 @@ mod archive {
         let out = ws.run(&[name], &["--strict", "--max-structured-size", "8"]);
         assert!(out.status.success(), "stderr: {}", stderr(&out));
     }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    /// Run on `bundle` plus a sibling log holding the canary, and assert the
+    /// canary (discovered only inside the archive) is gone from the log.
+    fn assert_sibling_log_redacted(ws: &Workspace, bundle: &str) {
+        ws.write("app.log", &format!("login with {CANARY}\n"));
+        let out = ws.run(&[bundle, "app.log"], &[]);
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
+        let log = ws.output("app-sanitized.log");
+        assert!(
+            !log.contains(CANARY),
+            "archive-discovered value leaked: {log}"
+        );
+    }
+
+    fn password_yaml() -> String {
+        format!("password: {CANARY}\n")
+    }
+
+    #[test]
+    fn value_in_gz_entry_is_redacted_in_sibling_log() {
+        let ws = Workspace::new();
+        let gz = gzip(password_yaml().as_bytes());
+        fs::write(
+            ws.path("bundle.tar"),
+            tar_bytes(&[("conf/app.yaml.gz", &gz)]),
+        )
+        .unwrap();
+        assert_sibling_log_redacted(&ws, "bundle.tar");
+    }
+
+    #[test]
+    fn value_in_nested_archive_entry_is_redacted_in_sibling_log() {
+        let ws = Workspace::new();
+        let inner = zip_bytes(&[("app.yaml", password_yaml().as_bytes())]);
+        fs::write(ws.path("bundle.tar"), tar_bytes(&[("inner.zip", &inner)])).unwrap();
+        assert_sibling_log_redacted(&ws, "bundle.tar");
+    }
+
+    /// Multi-document YAML only goes through the edit pass; discovery used
+    /// to run only the literal pass, so its values were never discovered.
+    #[test]
+    fn value_in_multi_document_yaml_entry_is_redacted_in_sibling_log() {
+        let ws = Workspace::new();
+        let yaml = format!("a: 1\n---\npassword: {CANARY}\n");
+        fs::write(
+            ws.path("bundle.zip"),
+            zip_bytes(&[("app.yaml", yaml.as_bytes())]),
+        )
+        .unwrap();
+        assert_sibling_log_redacted(&ws, "bundle.zip");
+    }
 }

@@ -435,7 +435,11 @@ pub(crate) fn run_sanitize(
             Arc::clone(&scanner),
             Arc::clone(&store),
             profiles.to_vec(),
-        );
+        )
+        .with_max_depth(cli.max_archive_depth)
+        .with_force_text(cli.force_text)
+        .with_strict(cli.strict)
+        .with_max_structured_size(cli.max_structured_size);
         for target in &phase2_targets {
             if crate::is_interrupted() {
                 break;

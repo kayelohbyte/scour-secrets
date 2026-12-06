@@ -208,55 +208,12 @@ impl FileProcessor<'_> {
         let input_bytes =
             fs::read(input).map_err(|e| format!("failed to read {}: {e}", input.display()))?;
         // Populate the store as a side effect; the produced bytes/edits are
-        // discarded. Prefer edit mode so discovery handles the same inputs the
-        // output pass does (multi-document YAML, source-escaped values); fall
-        // back to the literal structured pass for processors without span edits.
-        let discovery = match try_structured_edits(
-            &input_bytes,
-            &filename,
-            fp.registry,
-            fp.store,
-            fp.profiles,
-        ) {
-            // Discovery discards the produced bytes and edit count; only the
-            // store side effect and any error matter here.
-            Some(Ok((v, _count))) => Some(Ok(v)),
-            // Strict mode surfaces the edit-pass error. Otherwise fall back
-            // to the literal structured pass so the file's field values
-            // still populate the shared store — mirroring the output path
-            // (`structured_base_bytes`). Without this, a value the strict
-            // span parser rejects but the legacy parser accepts is never
-            // discovered, the augmented scanner is built without it, and the
-            // same value leaks from *another* file (comment / plain text /
-            // unmatched field).
-            Some(Err(e)) if cli.strict => Some(Err(e)),
-            Some(Err(e)) => {
-                warn!(error = %e, file = %input.display(), "structured edit pass failed during discovery, trying literal pass");
-                try_structured_processing(
-                    &input_bytes,
-                    &filename,
-                    fp.registry,
-                    fp.store,
-                    fp.profiles,
-                )
-            }
-            None => try_structured_processing(
-                &input_bytes,
-                &filename,
-                fp.registry,
-                fp.store,
-                fp.profiles,
-            ),
-        };
-        if let Some(Err(e)) = discovery {
-            if cli.strict {
-                return Err(format!(
-                    "structured discovery failed for {}: {e}",
-                    input.display()
-                ));
-            }
-            warn!(error = %e, file = %input.display(), "structured discovery failed; continuing");
-        }
+        // discarded. The shared pipeline runs the same edit-then-literal
+        // structured pass the output does, so discovery records every value
+        // the output pass would redact (strict: the first error aborts).
+        fp.pipeline()
+            .discover(&input_bytes, &filename)
+            .map_err(|e| format!("structured discovery failed for {}: {e}", input.display()))?;
         Ok(())
     }
 

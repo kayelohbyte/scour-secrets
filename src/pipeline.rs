@@ -81,12 +81,38 @@ impl<'a> ContentPipeline<'a> {
         content: &[u8],
         filename: &str,
     ) -> Result<Option<(Vec<u8>, usize)>> {
+        Ok(match self.structured_pass(content, filename)? {
+            StructuredPass::Edited(bytes, count) => Some((bytes, count)),
+            StructuredPass::Literal => Some((content.to_vec(), 0)),
+            StructuredPass::None => None,
+        })
+    }
+
+    /// Discovery: run the structured pass over `content` only for its side
+    /// effect of recording field values in the store, so a later scanner can
+    /// redact them everywhere. Returns whether the structured pass applied.
+    ///
+    /// Uses exactly the logic of [`structured_base`](Self::structured_base)
+    /// (edit pass first, then the literal pass), so discovery and output
+    /// agree on which values a file contributes.
+    ///
+    /// # Errors
+    ///
+    /// With [`strict`](Self::strict), the processor's error.
+    pub fn discover(&self, content: &[u8], filename: &str) -> Result<bool> {
+        Ok(!matches!(
+            self.structured_pass(content, filename)?,
+            StructuredPass::None
+        ))
+    }
+
+    fn structured_pass(&self, content: &[u8], filename: &str) -> Result<StructuredPass> {
         let Some(profile) = self.profile_for(filename) else {
-            return Ok(None);
+            return Ok(StructuredPass::None);
         };
         // Prefer span-based edit mode: exact, format-preserving, leak-free.
         match self.registry.process_to_edits(content, profile, self.store) {
-            Ok(Some(result)) => return Ok(Some(result)),
+            Ok(Some((bytes, count))) => return Ok(StructuredPass::Edited(bytes, count)),
             Ok(None) => {}
             Err(e) if self.strict => return Err(e),
             Err(e) => warn!(
@@ -99,8 +125,8 @@ impl<'a> ContentPipeline<'a> {
         // format-preserving scanner then runs over the original bytes and
         // counts the re-matched values, so the edit count here is 0).
         match self.registry.process(content, profile, self.store) {
-            Ok(Some(_)) => Ok(Some((content.to_vec(), 0))),
-            Ok(None) => Ok(None),
+            Ok(Some(_)) => Ok(StructuredPass::Literal),
+            Ok(None) => Ok(StructuredPass::None),
             Err(e) if self.strict => Err(e),
             Err(e) => {
                 warn!(
@@ -108,7 +134,7 @@ impl<'a> ContentPipeline<'a> {
                     error = %e,
                     "structured processing failed, falling back to scanner"
                 );
-                Ok(None)
+                Ok(StructuredPass::None)
             }
         }
     }
@@ -175,4 +201,14 @@ impl<'a> ContentPipeline<'a> {
         merge_entropy_counts(stats, counts);
         Ok(out)
     }
+}
+
+/// Outcome of the structured pass over one piece of content.
+enum StructuredPass {
+    /// Span edits applied: the edited bytes and the edit count.
+    Edited(Vec<u8>, usize),
+    /// Only the literal pass applied; the store holds the values.
+    Literal,
+    /// No profile, the processor declined, or (non-strict) it failed.
+    None,
 }

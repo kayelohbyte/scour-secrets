@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **MSRV raised to Rust 1.89** (from 1.86). This lets the MCP server build
   by default and lifts the version pins that held `json5` at 0.4, `jiter`
   at 0.13 and rmcp's `uuid` below 1.27.
+- **Archive discovery matches the processing pass.** The pre-pass that
+  collects structured field values now decompresses `.gz` entries, descends
+  into nested archives, and runs the same edit-then-literal structured pass
+  as plain files. Values that only appear in such entries (or in
+  multi-document YAML entries) are now redacted in every other file of the
+  run. Output for such runs, including `--deterministic` output, differs
+  from earlier versions wherever these values now get redacted.
+- **A malformed profile-matched archive entry now logs a warning** naming
+  the entry (never its content) before falling back to the scanner. It used
+  to fall back silently.
 
 ### Removed
 
@@ -23,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`--strict` and `--max-structured-size` apply inside archives.** Both
+  were ignored for archive entries: a malformed entry was always sanitized
+  by the fallback scanner, and entries were parsed up to the fixed 256 MiB
+  cap. A strict run now aborts on a malformed tar or zip entry and writes no
+  output archive.
+- **4-digit discovered values are no longer redacted run-wide.** A field
+  value such as `8080` or `2026` found by a profile became a literal for
+  every file in the run, rewriting ports and years in unrelated logs. The
+  run-wide scanner now uses the same seeding rule as the per-file pass.
 - **Help texts:** the `encrypt`/`decrypt` examples passed a value to the
   `--password` switch; `scan --report` and `scan --allow` described
   behaviour the default mode does not have; `init-hook` named the wrong
