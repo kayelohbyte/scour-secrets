@@ -345,10 +345,11 @@ fn quick_multiple_invalid_patterns_all_reported() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_regex_label_preserved_in_report() {
+fn quick_labels_never_contain_the_pattern() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
     let report_path = dir.path().join("report.json");
+    let findings_path = dir.path().join("findings.ndjson");
 
     let out = run_stdin(
         &[
@@ -357,19 +358,34 @@ fn quick_regex_label_preserved_in_report() {
             secrets.to_str().unwrap(),
             "--dry-run",
             "--quick",
-            "regex:SK-[A-Z]{8}",
+            "tok-abc123,regex:SK-[A-Z]{8}",
             "--report",
             report_path.to_str().unwrap(),
+            "--findings",
+            findings_path.to_str().unwrap(),
         ],
-        b"token SK-ABCDEFGH end",
+        b"token SK-ABCDEFGH and tok-abc123 end",
     );
     assert!(out.status.success(), "stderr: {}", stderr(&out));
 
     let report = fs::read_to_string(&report_path).unwrap();
-    assert!(
-        report.contains("quick:regex:SK-[A-Z]{8}"),
-        "report must preserve regex: prefix in label; got:\n{report}",
-    );
+    let findings = fs::read_to_string(&findings_path).unwrap();
+    for (name, text) in [
+        ("report", &report),
+        ("findings", &findings),
+        ("stderr", &stderr(&out)),
+    ] {
+        assert!(
+            !text.contains("tok-abc123"),
+            "{name} leaks the literal:\n{text}"
+        );
+        assert!(
+            !text.contains("SK-[A-Z]"),
+            "{name} leaks the regex:\n{text}"
+        );
+    }
+    assert!(report.contains("\"quick:1\""), "got:\n{report}");
+    assert!(report.contains("\"quick:2\""), "got:\n{report}");
 }
 
 // ---------------------------------------------------------------------------

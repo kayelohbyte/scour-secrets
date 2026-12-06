@@ -292,13 +292,17 @@ pub(super) fn load_run_resources(
         let quick_entries: Vec<SecretEntry> = cli
             .quick
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(i, p)| {
                 let (kind, pattern) = if let Some(rx) = p.strip_prefix("regex:") {
                     ("regex", rx)
                 } else {
                     ("literal", p.as_str())
                 };
-                SecretEntry::new(pattern, kind, "auth_token").with_label(format!("quick:{p}"))
+                // Label by position, never the pattern: a literal is the
+                // secret itself, and labels reach reports, findings and the
+                // summary.
+                SecretEntry::new(pattern, kind, "auth_token").with_label(format!("quick:{}", i + 1))
             })
             .collect();
         let (patterns, errors) = entries_to_patterns(&quick_entries);

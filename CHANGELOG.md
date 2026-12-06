@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`--quick` patterns no longer leak into reports.** Each pattern's label
+  was `quick:<pattern>`, so a literal secret passed to `--quick` appeared
+  verbatim in the report, the findings and the run summary. Labels are now
+  `quick:<position>` (1-based, in command-line order).
+
 - **`scan --log-format` and `scan --log-level` now take effect**, as do
   the `log_format` and `log_level` settings-file keys; logging used to
   start before either was read. An explicit `--log-level` now beats
