@@ -275,12 +275,12 @@ scour-secrets scan [OPTIONS] [INPUT]...
 
 **Exit codes:** `0` = clean, `2` = matches found, `1` = error.
 
-**`--findings [PATH]` flag:** writes per-file findings as NDJSON to PATH, or to stdout when PATH is omitted or `-`. Each line is a self-contained JSON object — one per file, plus a summary line. Writing to stdout implies `--progress off`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools.
+**`--findings [PATH]` flag:** writes per-file findings as NDJSON to PATH, or to stdout when PATH is omitted or `-`. Each line is a self-contained JSON object — one per file, plus a summary line. Writing to stdout implies `--progress off`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools. File lines are sorted by path; the shape is described by [`schemas/findings-v1.schema.json`](schemas/findings-v1.schema.json).
 
 ```
-{"type":"file","file":"server.log","matches":3,"clean":false,"patterns":{"aws_access_key":2,"github_pat":1},"bytes_processed":4096}
-{"type":"file","file":"clean.log","matches":0,"clean":true,"bytes_processed":512}
-{"type":"summary","files":2,"matches":3,"clean":false}
+{"schema_version":1,"type":"file","file":"clean.log","matches":0,"clean":true,"bytes_processed":512}
+{"schema_version":1,"type":"file","file":"server.log","matches":3,"clean":false,"patterns":{"aws_access_key":2,"github_pat":1},"bytes_processed":4096}
+{"schema_version":1,"type":"summary","files":2,"matches":3,"clean":false}
 ```
 
 ```bash

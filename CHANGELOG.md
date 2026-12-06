@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Releases run the test suite first.** The release workflow tests the
+  tagged commit on Linux, macOS and Windows before it builds binaries or
+  publishes to crates.io.
+- **STABILITY.md** says what SemVer covers from 1.0: flags, exit codes,
+  config and secrets files, output formats, the library root, the MCP
+  tools, and what is deliberately not covered (detection rules,
+  human-facing text).
+- **Report and findings output are versioned and stable.** The `--report`
+  JSON and every `--findings` line carry `"schema_version": 1`, described
+  by JSON Schemas in `docs/schemas/`. Files are listed sorted by path and
+  `pattern_counts` keys are sorted, so the output is the same for every
+  thread count. `metadata.timestamp` (and SARIF `endTimeUtc`) is RFC 3339
+  UTC (`2026-12-06T12:09:59Z`); it was `epoch+<days>d hh:mm:ssZ`, which
+  SARIF consumers reject. Library: `REPORT_SCHEMA_VERSION`,
+  `rfc3339_utc`; `FileReport::pattern_counts` and
+  `ReportSummary::pattern_counts` are `BTreeMap`s.
+- **A usage error exits 1.** Clap's default exit code for a bad flag was
+  2, the code for "matches found", so a typo in a CI job read as a
+  finding. Exit codes are now: 0 clean, 1 error (usage errors included),
+  2 matches found, 130 interrupted.
 - **Library: the public API is the crate root.** The modules are private,
   so `scour_secrets::scanner::StreamScanner` and the like become
   `scour_secrets::StreamScanner`. Items only the CLI and tests use moved to

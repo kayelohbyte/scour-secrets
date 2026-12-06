@@ -2,6 +2,7 @@
 //! the redaction summary line, and the entropy histogram.
 
 use super::*;
+use std::collections::BTreeMap;
 
 pub(super) struct OutputPhase {
     pub(super) report_builder: Option<ReportBuilder>,
@@ -161,17 +162,19 @@ pub(super) fn write_run_output(
 
             #[derive(serde::Serialize)]
             struct FileFinding<'a> {
+                schema_version: u32,
                 #[serde(rename = "type")]
                 kind: &'static str,
                 file: &'a str,
                 matches: u64,
                 clean: bool,
-                #[serde(skip_serializing_if = "HashMap::is_empty")]
-                patterns: &'a HashMap<String, u64>,
+                #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+                patterns: &'a BTreeMap<String, u64>,
                 bytes_processed: u64,
             }
             #[derive(serde::Serialize)]
             struct SummaryFinding {
+                schema_version: u32,
                 #[serde(rename = "type")]
                 kind: &'static str,
                 files: u64,
@@ -181,6 +184,7 @@ pub(super) fn write_run_output(
 
             for f in &report.files {
                 let line = serde_json::to_string(&FileFinding {
+                    schema_version: scour_secrets::REPORT_SCHEMA_VERSION,
                     kind: "file",
                     file: &f.path,
                     matches: f.matches,
@@ -193,6 +197,7 @@ pub(super) fn write_run_output(
             }
             lines.push(
                 serde_json::to_string(&SummaryFinding {
+                    schema_version: scour_secrets::REPORT_SCHEMA_VERSION,
                     kind: "summary",
                     files: report.summary.total_files,
                     matches: report.summary.total_matches,

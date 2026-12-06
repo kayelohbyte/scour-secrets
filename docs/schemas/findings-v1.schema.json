@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kayelohbyte/scour-secrets/blob/main/docs/schemas/findings-v1.schema.json",
+  "title": "scour-secrets --findings line, schema_version 1",
+  "description": "Each line of --findings NDJSON is one of these objects: a file line per file (sorted by path), then one summary line. Fields may be added in any release.",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "type",
+        "file",
+        "matches",
+        "clean",
+        "bytes_processed"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "type": {
+          "const": "file"
+        },
+        "file": {
+          "type": "string"
+        },
+        "matches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clean": {
+          "type": "boolean"
+        },
+        "patterns": {
+          "type": "object",
+          "description": "Match count per pattern label; omitted when empty.",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "bytes_processed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "type",
+        "files",
+        "matches",
+        "clean"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "type": {
+          "const": "summary"
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "matches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clean": {
+          "type": "boolean"
+        }
+      }
+    }
+  ]
+}

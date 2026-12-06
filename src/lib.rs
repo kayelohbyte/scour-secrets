@@ -166,7 +166,8 @@ pub use processor::{
     SiblingPredicate, DEFAULT_FIELD_SIGNAL_THRESHOLD,
 };
 pub use report::{
-    FileReport, MatchLocationsResult, ReportBuilder, ReportMetadata, ReportSummary, SanitizeReport,
+    rfc3339_utc, FileReport, MatchLocationsResult, ReportBuilder, ReportMetadata, ReportSummary,
+    SanitizeReport, REPORT_SCHEMA_VERSION,
 };
 pub use scanner::{
     MatchLocation, ScanConfig, ScanPattern, ScanProgress, ScanStats, SecretsLoadResult,

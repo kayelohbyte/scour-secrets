@@ -22,7 +22,7 @@
 //! ```rust
 //! use scour_secrets::{extract_context, LogContextConfig};
 //! use scour_secrets::{FileReport, ReportBuilder, ReportMetadata};
-//! use std::collections::HashMap;
+//! use std::collections::BTreeMap;
 //!
 //! let meta = ReportMetadata::new("0.4.0", "2026-03-01T00:00:00Z")
 //!     .with_deterministic(true)
@@ -37,7 +37,7 @@
 //! file_report.replacements = 42;
 //! file_report.bytes_processed = 10_000;
 //! file_report.bytes_output = 10_200;
-//! file_report.pattern_counts = HashMap::from([("email".into(), 30), ("ipv4".into(), 12)]);
+//! file_report.pattern_counts = BTreeMap::from([("email".into(), 30), ("ipv4".into(), 12)]);
 //! builder.record_file(file_report);
 //!
 //! // Optionally attach per-file log context (populated by --extract-context).
@@ -53,7 +53,7 @@
 //! ```
 
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -64,13 +64,45 @@ use crate::scanner::{MatchLocation, ScanStats};
 // Report structures
 // ---------------------------------------------------------------------------
 
+/// Version of the report JSON shape (`schema_version` in the report and in
+/// every `--findings` line). It changes only when a field is removed,
+/// renamed or changes meaning; new fields may appear in any release. See
+/// `docs/schemas/`.
+pub const REPORT_SCHEMA_VERSION: u32 = 1;
+
+/// Format `time` as an RFC 3339 UTC timestamp with second precision
+/// (`2026-12-06T12:09:59Z`), as reports and SARIF `endTimeUtc` use.
+#[must_use]
+pub fn rfc3339_utc(time: std::time::SystemTime) -> String {
+    let secs = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rem) = (secs / 86_400, secs % 86_400);
+    let (h, m, s) = (rem / 3600, (rem / 60) % 60, rem % 60);
+    // Civil-from-days (Howard Hinnant's algorithm), days since 1970-01-01.
+    #[allow(clippy::cast_possible_wrap)]
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
 /// Top-level sanitization report.
 ///
 /// Serialized to JSON via [`Self::to_json`] / [`Self::to_json_pretty`].
+///
 /// Never contains original secret values.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct SanitizeReport {
+    /// Version of this report's JSON shape, [`REPORT_SCHEMA_VERSION`].
+    pub schema_version: u32,
     /// Tool metadata and flags.
     pub metadata: ReportMetadata,
     /// Aggregated summary across all files.
@@ -642,7 +674,7 @@ pub struct ReportSummary {
     /// Wall-clock duration of processing in milliseconds.
     pub duration_ms: u64,
     /// Aggregate per-pattern match counts.
-    pub pattern_counts: HashMap<String, u64>,
+    pub pattern_counts: BTreeMap<String, u64>,
 }
 
 /// Per-match line-number results for a file, populated when
@@ -675,7 +707,7 @@ pub struct FileReport {
     /// Bytes written for this file.
     pub bytes_output: u64,
     /// Per-pattern match counts for this file.
-    pub pattern_counts: HashMap<String, u64>,
+    pub pattern_counts: BTreeMap<String, u64>,
     /// Processing method: `"scanner"`, `"structured:json"`, etc.
     pub method: String,
     /// Log context extraction results for this file, present when
@@ -703,7 +735,7 @@ impl FileReport {
             replacements: 0,
             bytes_processed: 0,
             bytes_output: 0,
-            pattern_counts: HashMap::new(),
+            pattern_counts: BTreeMap::new(),
             method: method.into(),
             log_context: None,
             match_locations: None,
@@ -723,7 +755,11 @@ impl FileReport {
             replacements: stats.replacements_applied,
             bytes_processed: stats.bytes_processed,
             bytes_output: stats.bytes_output,
-            pattern_counts: stats.pattern_counts.clone(),
+            pattern_counts: stats
+                .pattern_counts
+                .iter()
+                .map(|(label, count)| (label.clone(), *count))
+                .collect(),
             method: method.into(),
             log_context: None,
             match_locations: None,
@@ -814,14 +850,17 @@ impl ReportBuilder {
     pub fn finish(self) -> SanitizeReport {
         #[allow(clippy::cast_possible_truncation)] // duration in ms won't exceed u64
         let duration_ms = self.start.elapsed().as_millis() as u64;
-        let files = self.files.into_inner().expect("report mutex poisoned");
+        let mut files = self.files.into_inner().expect("report mutex poisoned");
+        // Workers record files in completion order; sort so the report is
+        // the same for every thread count.
+        files.sort_by(|a, b| (&a.path, &a.method).cmp(&(&b.path, &b.method)));
 
         // Aggregate summary.
         let mut total_matches: u64 = 0;
         let mut total_replacements: u64 = 0;
         let mut total_bytes_processed: u64 = 0;
         let mut total_bytes_output: u64 = 0;
-        let mut pattern_counts: HashMap<String, u64> = HashMap::new();
+        let mut pattern_counts: BTreeMap<String, u64> = BTreeMap::new();
 
         for f in &files {
             total_matches += f.matches;
@@ -844,6 +883,7 @@ impl ReportBuilder {
         };
 
         SanitizeReport {
+            schema_version: REPORT_SCHEMA_VERSION,
             metadata: self.metadata,
             summary,
             files,
@@ -879,7 +919,7 @@ mod tests {
             replacements: matches,
             bytes_processed: matches * 100,
             bytes_output: matches * 110,
-            pattern_counts: HashMap::from([(pattern.into(), matches)]),
+            pattern_counts: BTreeMap::from([(pattern.into(), matches)]),
             method: "scanner".into(),
             log_context: None,
             match_locations: None,
@@ -937,7 +977,7 @@ mod tests {
             replacements: 2,
             bytes_processed: 500,
             bytes_output: 520,
-            pattern_counts: HashMap::from([("hostname".into(), 2)]),
+            pattern_counts: BTreeMap::from([("hostname".into(), 2)]),
             method: "structured:yaml".into(),
             log_context: None,
             match_locations: None,
@@ -1048,7 +1088,10 @@ mod tests {
             bytes_output: 2100,
             matches_found: 5,
             replacements_applied: 5,
-            pattern_counts: HashMap::from([("email".into(), 3), ("ipv4".into(), 2)]),
+            pattern_counts: std::collections::HashMap::from([
+                ("email".into(), 3),
+                ("ipv4".into(), 2),
+            ]),
         };
         let fr = FileReport::from_scan_stats("test.log", &stats, "scanner");
         assert_eq!(fr.path, "test.log");
@@ -1070,7 +1113,7 @@ mod tests {
             replacements: 1_000_000,
             bytes_processed: 10_737_418_240, // 10 GiB
             bytes_output: 10_900_000_000,
-            pattern_counts: HashMap::from([("email".into(), 600_000), ("ipv4".into(), 400_000)]),
+            pattern_counts: BTreeMap::from([("email".into(), 600_000), ("ipv4".into(), 400_000)]),
             method: "scanner".into(),
             log_context: None,
             match_locations: None,
@@ -1098,6 +1141,28 @@ mod tests {
         assert_eq!(report.summary.total_matches, 10);
     }
 
+    #[test]
+    fn rfc3339_utc_formats_known_instants() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let at = |secs| rfc3339_utc(UNIX_EPOCH + Duration::from_secs(secs));
+        assert_eq!(at(0), "1970-01-01T00:00:00Z");
+        assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(at(1_796_558_999), "2026-12-06T12:09:59Z");
+        assert_eq!(at(4_107_542_399), "2100-02-28T23:59:59Z");
+    }
+
+    #[test]
+    fn report_files_are_sorted_whatever_the_recording_order() {
+        let builder = ReportBuilder::new(sample_metadata());
+        for p in ["b.txt", "a.txt", "c.txt"] {
+            builder.record_file(FileReport::new(p, "scanner"));
+        }
+        let report = builder.finish();
+        let paths: Vec<&str> = report.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a.txt", "b.txt", "c.txt"]);
+        assert_eq!(report.schema_version, REPORT_SCHEMA_VERSION);
+    }
+
     // ---- SARIF output ----
 
     fn rich_report() -> SanitizeReport {
@@ -1108,7 +1173,7 @@ mod tests {
             replacements: 3,
             bytes_processed: 1024,
             bytes_output: 1100,
-            pattern_counts: HashMap::from([("auth_token".into(), 2u64), ("email".into(), 1u64)]),
+            pattern_counts: BTreeMap::from([("auth_token".into(), 2u64), ("email".into(), 1u64)]),
             method: "structured:yaml".into(),
             log_context: None,
             match_locations: None,
@@ -1119,7 +1184,7 @@ mod tests {
             replacements: 0,
             bytes_processed: 512,
             bytes_output: 512,
-            pattern_counts: HashMap::new(),
+            pattern_counts: BTreeMap::new(),
             method: "scanner".into(),
             log_context: None,
             match_locations: None,
@@ -1223,7 +1288,7 @@ mod tests {
             replacements: 1,
             bytes_processed: 100,
             bytes_output: 110,
-            pattern_counts: HashMap::from([("auth_token".into(), 1u64)]),
+            pattern_counts: BTreeMap::from([("auth_token".into(), 1u64)]),
             method: "structured:json".into(),
             log_context: None,
             match_locations: None,
@@ -1272,7 +1337,7 @@ mod tests {
             replacements: 0,
             bytes_processed: 0,
             bytes_output: 0,
-            pattern_counts: HashMap::new(),
+            pattern_counts: BTreeMap::new(),
             method: "scanner".into(),
             log_context: None,
             match_locations: None,

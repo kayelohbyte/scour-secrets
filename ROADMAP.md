@@ -21,10 +21,9 @@ say so — see [Feedback](#feedback).
 
 These are the gates between here and a 1.0 that we're comfortable freezing:
 
-- **CLI stability audit + written policy.** Review every flag, the report/SARIF/
-  findings schemas, and exit codes; deprecate or merge what's awkward; then
-  publish a stability contract describing what SemVer means for each. Held open
-  pending feedback (see above).
+- **CLI stability audit + written policy.** Done: the flag audit landed, the
+  report and findings output are versioned with JSON Schemas, and
+  [STABILITY.md](STABILITY.md) says what SemVer covers for each surface.
 - **Mechanical API-compatibility enforcement.** CI runs `cargo-semver-checks`
   against the published baseline so accidental breaking changes to the library
   API fail a PR. (Active once the crate is published to crates.io.)
