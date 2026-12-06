@@ -45,6 +45,6 @@ Any category string that does not match a built-in name is treated as a custom c
 }
 ```
 
-Custom categories produce replacements in the format `__SANITIZED_<hex>__`, where the hex portion is sized so the total replacement length matches the original. The category tag (`project_code` in this example) participates in HMAC domain separation, so the same plaintext value under different custom tags produces different replacements. For originals shorter than 14 characters (the `__SANITIZED_` + `__` overhead), bare hex is used instead.
+Custom categories produce replacements in the format `__SANITIZED_<hex>__`, where the hex portion is sized so the total replacement length matches the original. Custom categories and `auth_token` share one HMAC domain: the same secret under `custom:password`, `custom:project_code` or `auth_token` gets the same replacement, so a password found by a field rule and by a `password=` pattern stays one token. Format-bearing categories (email, hostname, IP, …) each keep their own domain. For originals shorter than 14 characters (the `__SANITIZED_` + `__` overhead), bare hex is used instead.
 
 Category strings without the `custom:` prefix that do not match a built-in name (`email`, `name`, `phone`, `ipv4`, `ipv6`, `credit_card`, `ssn`, `hostname`, `mac_address`, `container_id`, `uuid`, `jwt`, `auth_token`, `file_path`, `windows_sid`, `url`, `aws_arn`, `azure_resource_id`) are also routed to the custom formatter.

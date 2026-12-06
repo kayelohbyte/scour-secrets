@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Streamed structured files follow `--strict`.** A structured file over
+  `--max-structured-size` that a streaming processor (JSONL) failed to
+  parse always stopped the run; now, as for smaller files, it is scanned
+  as text with a warning unless `--strict` is set. Discovery also picks
+  the buffered or streaming path by size, as the output pass does.
+- **Stdin is read only when asked for.** With input paths, a pipe on stdin
+  used to be read as an extra input on Unix (not on Windows), so a CI step
+  or a `find | while read` loop could feed it unrelated data. Now stdin is
+  read only when there are no paths or one of them is `-`, on every OS.
+  `--output -` with several inputs is an error (exit 1); it used to create
+  a directory named `-`.
+- **One secret, one token.** A secret found under two labels, such as a
+  `token` field (key-name signal, `custom:credential`) and an `api_key=`
+  pattern (`auth_token`), got a different replacement for each. Opaque
+  categories (`auth_token` and every `custom:<tag>`) now share one HMAC
+  domain, and in random mode a value already mapped under one of them
+  reuses that token. Deterministic output changes for custom categories.
+- **`HmacHash` separates categories.** The library strategy hashed the
+  value alone, so the same value got the same hash in every category,
+  linking them across a document. It now hashes the category tag too, as
+  `HmacGenerator` does. Its output changes for every input.
 - **Releases run the test suite first.** The release workflow tests the
   tagged commit on Linux, macOS and Windows before it builds binaries or
   publishes to crates.io.

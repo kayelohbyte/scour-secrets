@@ -102,17 +102,27 @@ impl Category {
         }
     }
 
-    /// Return a collision-safe key for HMAC domain separation.
+    /// Whether values of this category are opaque secrets (`AuthToken` and
+    /// every `Custom` category): replaced by the same kind of token, with
+    /// no format to keep beyond their length.
+    #[must_use]
+    pub fn is_opaque(&self) -> bool {
+        matches!(self, Category::AuthToken | Category::Custom(_))
+    }
+
+    /// The key that separates HMAC domains.
     ///
-    /// For `Custom` categories this includes the `custom:` prefix so that
-    /// `Custom("email")` cannot collide with the built-in `Email` tag.
-    /// Returns `Borrowed` for all built-in variants (zero allocation) and
-    /// `Owned` only for `Custom` (one allocation per HMAC call).
+    /// Format-bearing categories each get their own tag, so the same value
+    /// as an email and as a hostname gets unrelated replacements. Opaque
+    /// categories ([`is_opaque`](Self::is_opaque)) share the `auth_token`
+    /// tag: one secret found as a `password` field and by an `api_key=`
+    /// pattern gets one token, not two. Zero allocation.
     #[must_use]
     pub fn domain_tag_hmac(&self) -> Cow<'_, str> {
-        match self {
-            Category::Custom(name) => Cow::Owned(format!("custom:{name}")),
-            other => Cow::Borrowed(other.as_str()),
+        if self.is_opaque() {
+            Cow::Borrowed("auth_token")
+        } else {
+            Cow::Borrowed(self.as_str())
         }
     }
 }
