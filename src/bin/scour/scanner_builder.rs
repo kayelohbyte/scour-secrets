@@ -507,11 +507,11 @@ pub(crate) fn build_augmented_scanner(
     let mut discovered = 0usize;
     for (category, original, _replacement) in store.iter() {
         let s = original.as_str();
-        // Same triviality gate as the write-back and per-file structured
-        // passes: a 1–3 char discovered value ("2", "/", "id") as a global
-        // literal rewrites unrelated timestamps, paths, and protocol strings
-        // across the whole run.
-        if s.len() < crate::dispatch::MIN_DISCOVERED_LITERAL_LEN {
+        // Same gate as the per-file structured pass: a short discovered value
+        // ("2", "/", "id") or a 4-digit one ("8080", "2026") as a run-wide
+        // literal rewrites unrelated ports, years, timestamps and paths in
+        // every other file.
+        if !scour_secrets::literal_seed_acceptable(s) {
             continue;
         }
         // Label by category, never the value — labels surface in the report,

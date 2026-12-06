@@ -29,8 +29,6 @@ use crate::progress::{with_progress_scope, SharedProgressReporter};
 /// and the sanitized output is directed to stdout.
 pub(crate) const MAX_CONTEXT_BUFFER_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB
 
-pub(crate) use scour_secrets::MIN_DISCOVERED_LITERAL_LEN;
-
 /// Shared per-run collector for `--llm`: (label, sanitized_bytes) pairs in input order.
 pub(crate) type LlmCollector = Arc<Mutex<Vec<LlmEntry>>>;
 

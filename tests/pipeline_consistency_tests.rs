@@ -128,3 +128,28 @@ fn non_strict_warns_and_falls_back_to_the_scanner() {
     assert!(!sanitized.contains(CANARY), "leaked: {sanitized}");
     assert!(sanitized.contains("list: [unclosed"), "content kept");
 }
+
+// ---------------------------------------------------------------------------
+// Run-wide seeding gate
+// ---------------------------------------------------------------------------
+
+/// A discovered 4-digit value ("8080") must not become a run-wide literal:
+/// it would rewrite ports and years in every other file. A long discovered
+/// value still must.
+#[test]
+fn run_wide_seeding_skips_four_digit_values() {
+    let ws = Workspace::new();
+    ws.write(
+        "app.yaml",
+        &format!("db_password: 8080\napi_password: {CANARY}\n"),
+    );
+    ws.write(
+        "app.log",
+        &format!("listening on 8080\nlogin with {CANARY}\n"),
+    );
+    let out = ws.run(&["app.yaml", "app.log"], &[]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let log = ws.output("app-sanitized.log");
+    assert!(log.contains("listening on 8080"), "port rewritten: {log}");
+    assert!(!log.contains(CANARY), "discovered value leaked: {log}");
+}
