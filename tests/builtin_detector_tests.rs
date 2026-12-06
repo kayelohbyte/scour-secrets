@@ -3,12 +3,12 @@
 //! secrets inside another match's context, and chunk-boundary carry for
 //! capture patterns.
 
-use scour_secrets::builtin_rules::{builtin_detector_entries, private_key_entries};
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::secrets::entries_to_patterns;
-use scour_secrets::store::MappingStore;
+use scour_secrets::entries_to_patterns;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::{__internal::private_key_entries, builtin_detector_entries};
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
 use std::sync::Arc;
 
 fn scanner(patterns: Vec<ScanPattern>, config: ScanConfig) -> StreamScanner {

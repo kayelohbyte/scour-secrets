@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Library: the public API is the crate root.** The modules are private,
+  so `scour_secrets::scanner::StreamScanner` and the like become
+  `scour_secrets::StreamScanner`. Items only the CLI and tests use moved to
+  the hidden `scour_secrets::__internal`, with no compatibility promise:
+  the individual processor types (use `ProcessorRegistry::get`),
+  `record_mapped`, `literal_seed_acceptable`, `MIN_DISCOVERED_LITERAL_LEN`,
+  `load_encrypted_secrets`, `load_plaintext_secrets`,
+  `extract_allow_patterns`, `derive_key_argon2`, `merge_entropy_counts`,
+  `shannon_entropy`, `ENTROPY_DELIMITERS`, `DETERMINISTIC_MIN_SAME_LENGTH`,
+  `record_field_edits`, `DISCOVERED_LABEL_PREFIX` and `private_key_entries`
+  (use `builtin_detector_entries`). Newly at the root: `AllowlistResult`,
+  `MatchLocationsResult`, `SiblingPredicate`, `StructuredOutput`,
+  `MappedValues`, `SecretsLoadResult`, `PatternCompileResult`,
+  `builtin_detector_entries`. `ContentPipeline`, `StructuredOutput`,
+  `EntropyConfig`, `EntropyCharset`, `FieldNameSignal`, `SiblingPredicate`
+  and `ScanPattern` are `#[non_exhaustive]`: build a pipeline with
+  `ContentPipeline::new(..).with_*(..)` and an entropy config with
+  `EntropyConfig::default().with_*(..)`.
+
 - **Library: the structured pass reports the values it mapped.**
   `ContentPipeline::structured_base` returns a `StructuredOutput` (bytes,
   field-edit count, `mapped`), and `format_preserving_scanner` and

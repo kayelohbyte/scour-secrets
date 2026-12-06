@@ -10,10 +10,10 @@
 //! - S-1/S-2: SecretEntry zeroize on drop
 //! - M-4: MappingStore capacity from CLI default
 
-use scour_secrets::category::Category;
-use scour_secrets::generator::{HmacGenerator, RandomGenerator, ReplacementGenerator};
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::MappingStore;
+use scour_secrets::{HmacGenerator, RandomGenerator, ReplacementGenerator};
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -217,9 +217,9 @@ fn c1_concurrent_capacity_never_exceeded() {
 
 #[test]
 fn r4_json_depth_limit_rejects_deep_nesting() {
-    use scour_secrets::processor::json_proc::JsonProcessor;
-    use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
-    use scour_secrets::processor::Processor;
+    use scour_secrets::__internal::JsonProcessor;
+    use scour_secrets::Processor;
+    use scour_secrets::{FieldRule, FileTypeProfile};
 
     let store = make_store(None);
     let profile = FileTypeProfile::new("json", vec![FieldRule::new("*")]);
@@ -246,9 +246,9 @@ fn r4_json_depth_limit_rejects_deep_nesting() {
 
 #[test]
 fn r4_yaml_depth_limit_rejects_deep_nesting() {
-    use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
-    use scour_secrets::processor::yaml_proc::YamlProcessor;
-    use scour_secrets::processor::Processor;
+    use scour_secrets::__internal::YamlProcessor;
+    use scour_secrets::Processor;
+    use scour_secrets::{FieldRule, FileTypeProfile};
 
     let store = make_store(None);
     let profile = FileTypeProfile::new("yaml", vec![FieldRule::new("*")]);
@@ -270,9 +270,9 @@ fn r4_yaml_depth_limit_rejects_deep_nesting() {
 
 #[test]
 fn r4_yaml_size_limit_rejects_large_input() {
-    use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
-    use scour_secrets::processor::yaml_proc::YamlProcessor;
-    use scour_secrets::processor::Processor;
+    use scour_secrets::__internal::YamlProcessor;
+    use scour_secrets::Processor;
+    use scour_secrets::{FieldRule, FileTypeProfile};
 
     let store = make_store(None);
     let profile = FileTypeProfile::new("yaml", vec![FieldRule::new("*")]);
@@ -292,9 +292,9 @@ fn r4_yaml_size_limit_rejects_large_input() {
 #[cfg(feature = "structured")]
 #[test]
 fn r5_xml_depth_limit_rejects_deep_nesting() {
-    use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
-    use scour_secrets::processor::xml_proc::XmlProcessor;
-    use scour_secrets::processor::Processor;
+    use scour_secrets::__internal::XmlProcessor;
+    use scour_secrets::Processor;
+    use scour_secrets::{FieldRule, FileTypeProfile};
 
     let store = make_store(None);
     let profile = FileTypeProfile::new("xml", vec![FieldRule::new("*")]);
@@ -321,7 +321,7 @@ fn r5_xml_depth_limit_rejects_deep_nesting() {
 
 #[test]
 fn s1_secret_entry_implements_drop_zeroize() {
-    use scour_secrets::secrets::SecretEntry;
+    use scour_secrets::SecretEntry;
 
     // Verify that creating and dropping a SecretEntry doesn't panic
     // (Drop impl calls zeroize on all fields).

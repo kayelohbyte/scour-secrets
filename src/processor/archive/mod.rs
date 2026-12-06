@@ -265,12 +265,12 @@ impl ArchiveFormat {
 /// # Usage
 ///
 /// ```rust,no_run
-/// use scour_secrets::processor::archive::{ArchiveProcessor, ArchiveFormat};
-/// use scour_secrets::processor::registry::ProcessorRegistry;
-/// use scour_secrets::scanner::{StreamScanner, ScanPattern, ScanConfig};
-/// use scour_secrets::generator::HmacGenerator;
-/// use scour_secrets::store::MappingStore;
-/// use scour_secrets::category::Category;
+/// use scour_secrets::{ArchiveProcessor, ArchiveFormat};
+/// use scour_secrets::ProcessorRegistry;
+/// use scour_secrets::{StreamScanner, ScanPattern, ScanConfig};
+/// use scour_secrets::HmacGenerator;
+/// use scour_secrets::MappingStore;
+/// use scour_secrets::Category;
 /// use std::sync::Arc;
 ///
 /// let gen = Arc::new(HmacGenerator::new([42u8; 32]));

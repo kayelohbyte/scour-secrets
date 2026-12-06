@@ -209,7 +209,7 @@ impl ReplacementGenerator for StrategyGenerator {
     }
 
     /// Fresh entropy per attempt for the first
-    /// [`SAME_LENGTH_ATTEMPTS`](crate::generator::SAME_LENGTH_ATTEMPTS)
+    /// `SAME_LENGTH_ATTEMPTS` (4)
     /// retries (a strategy may still map them to one output), then the
     /// attempt-0 replacement with a `-<attempt>` suffix, which is always new.
     fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {

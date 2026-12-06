@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 /// Character set an entropy candidate token must consist of exclusively.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EntropyCharset {
     Alphanumeric,
     Base64,
@@ -62,6 +63,7 @@ impl EntropyCharset {
 
 /// Configuration for one entropy-detection pass.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct EntropyConfig {
     /// Minimum token length to consider (default: 20).
     pub min_length: usize,
@@ -87,6 +89,44 @@ impl Default for EntropyConfig {
             label: "high_entropy_token".into(),
             category: Category::AuthToken,
         }
+    }
+}
+
+impl EntropyConfig {
+    /// Set the token length range considered (inclusive).
+    #[must_use]
+    pub fn with_length(mut self, min_length: usize, max_length: usize) -> Self {
+        self.min_length = min_length;
+        self.max_length = max_length;
+        self
+    }
+
+    /// Set the Shannon entropy threshold in bits per character.
+    #[must_use]
+    pub fn with_threshold(mut self, threshold: f64) -> Self {
+        self.threshold = threshold;
+        self
+    }
+
+    /// Set the character set a token must consist of exclusively.
+    #[must_use]
+    pub fn with_charset(mut self, charset: EntropyCharset) -> Self {
+        self.charset = charset;
+        self
+    }
+
+    /// Set the label used in reports and summaries.
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// Set the replacement category for matched tokens.
+    #[must_use]
+    pub fn with_category(mut self, category: Category) -> Self {
+        self.category = category;
+        self
     }
 }
 

@@ -42,15 +42,16 @@ impl FileProcessor<'_> {
                 // Same rule as files: the scanner's counts plus the in-place
                 // field edits, then entropy.
                 let (output_bytes, mut stats, method) = match structured_base {
-                    Some(scour_secrets::pipeline::StructuredOutput {
+                    Some(scour_secrets::StructuredOutput {
                         bytes: base,
                         field_edits,
                         mapped,
+                        ..
                     }) => {
                         let per_content_scanner = build_format_preserving_scanner(&fp, &mapped)
                             .map_err(|e| format!("failed to build content scanner: {e}"))?;
                         let (out, mut stats) = scanner_fallback(&per_content_scanner, &base)?;
-                        scour_secrets::pipeline::record_field_edits(&mut stats, field_edits);
+                        scour_secrets::__internal::record_field_edits(&mut stats, field_edits);
                         (out, stats, format!("structured+scan:{ext}"))
                     }
                     None => {

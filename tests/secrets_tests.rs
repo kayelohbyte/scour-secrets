@@ -9,11 +9,11 @@
 //! - Multiple secrets formats (JSON, YAML, TOML)
 //! - Error handling (wrong password, corrupt file, bad patterns)
 
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::scanner::{ScanConfig, ScanPattern, SecretsLoadResult, StreamScanner};
-use scour_secrets::secrets::{decrypt_secrets, encrypt_secrets, SecretsFormat};
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::{decrypt_secrets, encrypt_secrets, SecretsFormat};
+use scour_secrets::{ScanConfig, ScanPattern, SecretsLoadResult, StreamScanner};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------

@@ -241,7 +241,7 @@ impl FileProcessor<'_> {
             if let Some(name) = output_path.file_name().and_then(|n| n.to_str()) {
                 let leaked = fp
                     .store
-                    .iter_since(scour_secrets::store::StoreSnapshot::start())
+                    .iter_since(scour_secrets::StoreSnapshot::start())
                     .any(|(_, original, _)| contains_bounded(name, original.as_str()));
                 if leaked {
                     warn!(

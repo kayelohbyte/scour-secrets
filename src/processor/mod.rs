@@ -59,7 +59,9 @@ pub mod xml_proc;
 pub mod yaml_proc;
 
 // Re-export core types.
-pub use profile::{FieldNameSignal, FieldRule, FileTypeProfile, DEFAULT_FIELD_SIGNAL_THRESHOLD};
+pub use profile::{
+    FieldNameSignal, FieldRule, FileTypeProfile, SiblingPredicate, DEFAULT_FIELD_SIGNAL_THRESHOLD,
+};
 pub use registry::ProcessorRegistry;
 
 use crate::category::Category;

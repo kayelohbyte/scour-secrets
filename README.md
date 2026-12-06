@@ -329,9 +329,9 @@ cargo add scour-secrets
 ```
 
 ```rust
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
 use std::sync::Arc;
 
 // Deterministic generator seeded with a fixed 32-byte key.
@@ -368,7 +368,7 @@ scour-secrets = { version = "0.17", default-features = false, features = ["archi
 |---------|----------|---------|
 | `cli` *(default)* | `clap`, `ureq`, `walkdir`, `ctrlc`, `rpassword`, `tracing-subscriber` | The `scour-secrets` binary; implies `archive` + `structured` |
 | `archive` *(default)* | `zip`, `tar`, `flate2` | `ArchiveProcessor` (zip / tar / tar.gz) |
-| `structured` *(default)* | `csv`, `csv-core`, `quick-xml` | `CsvProcessor` and `XmlProcessor` |
+| `structured` *(default)* | `csv`, `csv-core`, `quick-xml` | the `csv` and `xml` processors |
 
 JSON, YAML, TOML, INI, `.env`, key-value, log-line, and command-output processing — plus the regex/literal streaming scanner — are always built. The format-preserving structured editors parse with small byte-span crates (`jiter` for JSON/JSONL, `saphyr-parser` for YAML, `toml_edit` for TOML); these are always on and not behind a feature flag.
 

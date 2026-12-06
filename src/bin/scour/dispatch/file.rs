@@ -224,7 +224,7 @@ impl FileProcessor<'_> {
                 fs::File::open(input)
                     .map_err(|e| format!("failed to open {}: {e}", input.display()))?,
             );
-            let (pass, mapped) = scour_secrets::record_mapped(|| {
+            let (pass, mapped) = scour_secrets::__internal::record_mapped(|| {
                 streaming_proc.process_stream(
                     &mut reader,
                     &mut io::sink(),
@@ -458,10 +458,11 @@ impl FileProcessor<'_> {
             let structured_base = structured_base_bytes(&input_bytes, filename, &fp)?;
 
             let (output_bytes, method, fallback_stats, field_edits) = match structured_base {
-                Some(scour_secrets::pipeline::StructuredOutput {
+                Some(scour_secrets::StructuredOutput {
                     bytes: base,
                     field_edits: edit_count,
                     mapped,
+                    ..
                 }) => {
                     let ext = filename.rsplit('.').next().unwrap_or("unknown");
                     let per_file_scanner = build_format_preserving_scanner(&fp, &mapped)
@@ -486,7 +487,7 @@ impl FileProcessor<'_> {
             // Field values edited in place are never re-matched by the scanner
             // (the bytes are already redacted), so fold them into the stats here
             // or they would be invisible to the run summary / total.
-            scour_secrets::pipeline::record_field_edits(&mut stats, field_edits);
+            scour_secrets::__internal::record_field_edits(&mut stats, field_edits);
             let output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp)?;
             // Normalise bytes_processed/bytes_output to the file's actual sizes.
             stats.bytes_processed = input_bytes.len() as u64;

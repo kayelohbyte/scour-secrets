@@ -9,14 +9,14 @@
 //! - Zeroization / memory hygiene for plaintext entries
 //! - Unified `load_secrets_auto` paths
 
-use scour_secrets::category::Category;
-use scour_secrets::generator::{HmacGenerator, RandomGenerator};
-use scour_secrets::scanner::{ScanConfig, ScanPattern, SecretsLoadResult, StreamScanner};
-use scour_secrets::secrets::{
-    encrypt_secrets, load_plaintext_secrets, load_secrets_auto, looks_encrypted, parse_secrets,
-    SecretsFormat,
+use scour_secrets::Category;
+use scour_secrets::MappingStore;
+use scour_secrets::{
+    __internal::load_plaintext_secrets, encrypt_secrets, load_secrets_auto, looks_encrypted,
+    parse_secrets, SecretsFormat,
 };
-use scour_secrets::store::MappingStore;
+use scour_secrets::{HmacGenerator, RandomGenerator};
+use scour_secrets::{ScanConfig, ScanPattern, SecretsLoadResult, StreamScanner};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------

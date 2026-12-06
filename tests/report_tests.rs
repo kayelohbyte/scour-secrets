@@ -8,11 +8,11 @@
 //! - Large-file and multi-file aggregation
 //! - Report + scanner end-to-end integration
 
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::report::{FileReport, ReportBuilder, ReportMetadata};
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::{FileReport, ReportBuilder, ReportMetadata};
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
 use std::collections::HashMap;
 use std::sync::Arc;
 

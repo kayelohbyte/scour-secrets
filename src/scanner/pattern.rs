@@ -18,6 +18,7 @@ use regex::bytes::{Regex, RegexBuilder};
 /// Both regex and literal patterns are supported. Literal patterns keep
 /// their original text and are matched by the scanner's Aho-Corasick
 /// automaton for fast multi-literal scanning.
+#[non_exhaustive]
 pub struct ScanPattern {
     /// Compiled regex matcher (used for non-literal patterns and as a
     /// fallback; literal patterns are matched via Aho-Corasick instead).
@@ -156,8 +157,8 @@ impl ScanPattern {
     /// # Examples
     ///
     /// ```
-    /// use scour_secrets::scanner::ScanPattern;
-    /// use scour_secrets::category::Category;
+    /// use scour_secrets::ScanPattern;
+    /// use scour_secrets::Category;
     ///
     /// // No capture group — full match replaced:
     /// let email = ScanPattern::from_regex(
@@ -262,8 +263,8 @@ impl ScanPattern {
     /// # Examples
     ///
     /// ```
-    /// use scour_secrets::scanner::ScanPattern;
-    /// use scour_secrets::category::Category;
+    /// use scour_secrets::ScanPattern;
+    /// use scour_secrets::Category;
     ///
     /// let pat = ScanPattern::from_literal(
     ///     "sk-proj-abc123secret",

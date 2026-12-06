@@ -1,7 +1,7 @@
 use crate::cli_args::{AppsArgs, AppsSubCommand, AppsUpdateArgs};
 use scour_secrets::atomic_write_private;
-use scour_secrets::processor::FileTypeProfile;
-use scour_secrets::secrets::{
+use scour_secrets::FileTypeProfile;
+use scour_secrets::{
     looks_encrypted, parse_secrets, serialize_secrets, SecretEntry, SecretsFormat,
 };
 use std::fs;

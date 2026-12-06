@@ -3,13 +3,13 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-use scour_secrets::builtin_rules::builtin_detector_entries;
-use scour_secrets::secrets::{entries_to_patterns, parse_category, SecretEntry};
+use scour_secrets::builtin_detector_entries;
 use scour_secrets::{
     atomic_write_private, FieldNameSignal, HmacGenerator, LengthPolicy, MappingStore,
     RandomGenerator, ReplacementGenerator, ScanConfig, ScanPattern, StreamScanner,
     DEFAULT_FIELD_SIGNAL_THRESHOLD,
 };
+use scour_secrets::{entries_to_patterns, parse_category, SecretEntry};
 
 /// Environment variable supplying the deterministic seed salt directly.
 ///
@@ -156,7 +156,7 @@ pub(crate) fn build_store(
     password: Option<&str>,
     seed_salt_file: Option<&Path>,
     max_mappings: usize,
-    allowlist: Option<Arc<scour_secrets::allowlist::AllowlistMatcher>>,
+    allowlist: Option<Arc<scour_secrets::AllowlistMatcher>>,
     length_policy: LengthPolicy,
 ) -> std::result::Result<Arc<MappingStore>, String> {
     let generator: Arc<dyn ReplacementGenerator> = if deterministic {
@@ -169,7 +169,7 @@ pub(crate) fn build_store(
                 // it to a fixed 32-byte salt with SHA-256 before key derivation.
                 let mut salt32 = Zeroizing::new([0u8; 32]);
                 salt32.copy_from_slice(&Sha256::digest(&*salt));
-                let key = scour_secrets::secrets::derive_key_argon2(k.as_bytes(), &*salt32)
+                let key = scour_secrets::__internal::derive_key_argon2(k.as_bytes(), &*salt32)
                     .map_err(|e| format!("failed to derive deterministic seed: {e}"))?;
                 Arc::new(HmacGenerator::new(*key).with_length_policy(length_policy))
             }
@@ -511,14 +511,14 @@ pub(crate) fn build_augmented_scanner(
         // ("2", "/", "id") or a 4-digit one ("8080", "2026") as a run-wide
         // literal rewrites unrelated ports, years, timestamps and paths in
         // every other file.
-        if !scour_secrets::literal_seed_acceptable(s) {
+        if !scour_secrets::__internal::literal_seed_acceptable(s) {
             continue;
         }
         // Label by category, never the value — labels surface in the report,
         // `--findings`, and the console summary, which must contain no secrets.
         let label = format!(
             "{}{category}",
-            scour_secrets::pipeline::DISCOVERED_LABEL_PREFIX
+            scour_secrets::__internal::DISCOVERED_LABEL_PREFIX
         );
         match ScanPattern::from_literal(s, category, label) {
             Ok(pat) => {
@@ -628,7 +628,7 @@ mod tests {
         // leave a half-written/empty file that a parallel run would load as zero
         // patterns (an unsanitized passthrough). Every writer must succeed and
         // the final file must always parse to the full balanced entry set.
-        use scour_secrets::secrets::parse_secrets;
+        use scour_secrets::parse_secrets;
         use std::sync::{Arc, Barrier};
         use std::thread;
 
@@ -724,7 +724,7 @@ mod tests {
 
     #[test]
     fn length_policy_applies_to_both_generator_modes() {
-        use scour_secrets::category::Category;
+        use scour_secrets::Category;
 
         // Use an explicit seed-salt file for the deterministic arm so the test
         // never touches the per-install config dir.

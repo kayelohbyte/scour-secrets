@@ -10,24 +10,24 @@
 //! - Integration with encrypted secrets (shared MappingStore)
 //! - File-type profile matching
 
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
 #[cfg(feature = "structured")]
-use scour_secrets::processor::csv_proc::CsvProcessor;
-use scour_secrets::processor::env_proc::EnvProcessor;
-use scour_secrets::processor::ini_proc::IniProcessor;
-use scour_secrets::processor::json_proc::JsonProcessor;
-use scour_secrets::processor::key_value::KeyValueProcessor;
-use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
-use scour_secrets::processor::registry::ProcessorRegistry;
-use scour_secrets::processor::toml_proc::TomlProcessor;
+use scour_secrets::__internal::CsvProcessor;
+use scour_secrets::__internal::EnvProcessor;
+use scour_secrets::__internal::IniProcessor;
+use scour_secrets::__internal::JsonProcessor;
+use scour_secrets::__internal::KeyValueProcessor;
+use scour_secrets::__internal::TomlProcessor;
 #[cfg(feature = "structured")]
-use scour_secrets::processor::xml_proc::XmlProcessor;
-use scour_secrets::processor::yaml_proc::YamlProcessor;
-use scour_secrets::processor::Processor;
-use scour_secrets::scanner::{ScanConfig, ScanPattern, SecretsLoadResult, StreamScanner};
-use scour_secrets::secrets::{encrypt_secrets, SecretsFormat};
-use scour_secrets::store::MappingStore;
+use scour_secrets::__internal::XmlProcessor;
+use scour_secrets::__internal::YamlProcessor;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::Processor;
+use scour_secrets::ProcessorRegistry;
+use scour_secrets::{encrypt_secrets, SecretsFormat};
+use scour_secrets::{FieldRule, FileTypeProfile};
+use scour_secrets::{ScanConfig, ScanPattern, SecretsLoadResult, StreamScanner};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------

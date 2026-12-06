@@ -8,9 +8,9 @@ use std::time::SystemTime;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-use scour_secrets::secrets::{
-    decrypt_secrets, entries_to_patterns, extract_allow_patterns, parse_secrets, SecretEntry,
-    SecretsFormat,
+use scour_secrets::{
+    __internal::extract_allow_patterns, decrypt_secrets, entries_to_patterns, parse_secrets,
+    SecretEntry, SecretsFormat,
 };
 use scour_secrets::{
     atomic_write, format_llm_prompt, format_llm_prompt_reference, strip_values_from_text,

@@ -20,8 +20,8 @@
 //! # Example
 //!
 //! ```rust
-//! use scour_secrets::log_context::{extract_context, LogContextConfig};
-//! use scour_secrets::report::{FileReport, ReportBuilder, ReportMetadata};
+//! use scour_secrets::{extract_context, LogContextConfig};
+//! use scour_secrets::{FileReport, ReportBuilder, ReportMetadata};
 //! use std::collections::HashMap;
 //!
 //! let meta = ReportMetadata::new("0.4.0", "2026-03-01T00:00:00Z")

@@ -665,12 +665,9 @@ scour-secrets config.yaml app.log --profile profile.yaml -s secrets.yaml
 ## Library API
 
 ```rust
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::processor::key_value::KeyValueProcessor;
-use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
-use scour_secrets::processor::Processor;
-use scour_secrets::store::MappingStore;
+use scour_secrets::{
+    Category, FieldRule, FileTypeProfile, HmacGenerator, MappingStore, ProcessorRegistry,
+};
 use std::sync::Arc;
 
 let generator = Arc::new(HmacGenerator::new([42u8; 32]));
@@ -690,7 +687,8 @@ let profile = FileTypeProfile::new(
 .with_option("comment_prefix", "#");
 
 let input = b"# Server settings\nserver_config = db.corp.com\nserver_port = 8080\ndb_password = hunter2\n";
-let processor = KeyValueProcessor;
+let registry = ProcessorRegistry::with_builtins();
+let processor = registry.get("key_value").unwrap();
 let output = processor.process(input, &profile, &store).unwrap();
 // server_config and db_password replaced; server_port and comment preserved
 ```

@@ -1,6 +1,6 @@
 use crate::progress::ProgressMode;
 use clap::{Parser, Subcommand, ValueEnum};
-use scour_secrets::secrets::SecretsFormat;
+use scour_secrets::SecretsFormat;
 use scour_secrets::{DEFAULT_ARCHIVE_DEPTH, DEFAULT_CONTEXT_LINES, DEFAULT_MAX_MATCHES};
 use std::path::PathBuf;
 

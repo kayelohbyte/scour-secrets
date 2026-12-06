@@ -54,7 +54,7 @@ fn load_secrets_data(
     };
 
     let secrets_format = SecretsFormat::from_extension(secrets_path.to_string_lossy().as_ref());
-    let loaded = scour_secrets::secrets::load_secrets_auto(
+    let loaded = scour_secrets::load_secrets_auto(
         &raw_bytes,
         password,
         secrets_format,
@@ -147,7 +147,7 @@ fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i3
             1,
         )
     })?);
-    if scour_secrets::secrets::looks_encrypted(&raw) {
+    if scour_secrets::looks_encrypted(&raw) {
         return Err((
             format!(
                 "handoff file {} is encrypted — the overlay must be plaintext \
@@ -158,13 +158,12 @@ fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i3
         ));
     }
     let format = SecretsFormat::from_extension(path.to_string_lossy().as_ref());
-    let loaded =
-        scour_secrets::secrets::load_secrets_auto(&raw, None, format, true).map_err(|e| {
-            (
-                format!("failed to load handoff file {}: {e}", path.display()),
-                1,
-            )
-        })?;
+    let loaded = scour_secrets::load_secrets_auto(&raw, None, format, true).map_err(|e| {
+        (
+            format!("failed to load handoff file {}: {e}", path.display()),
+            1,
+        )
+    })?;
     for (idx, err) in &loaded.warnings {
         warn!(discovered_file = %path.display(), entry = idx, error = %err, "handoff entry warning");
     }
@@ -325,10 +324,7 @@ pub(super) fn load_run_resources(
             .iter()
             .any(|c| c.label == "high_entropy_token")
         {
-            entropy_configs.push(EntropyConfig {
-                threshold,
-                ..Default::default()
-            });
+            entropy_configs.push(EntropyConfig::default().with_threshold(threshold));
         }
     }
     let entropy_configs = Arc::new(entropy_configs);
@@ -353,18 +349,17 @@ pub(super) fn load_run_resources(
         all_allow_patterns.extend(common_allow_patterns());
     }
 
-    let allowlist: Option<Arc<scour_secrets::allowlist::AllowlistMatcher>> =
-        if all_allow_patterns.is_empty() {
-            None
-        } else {
-            let al_result = scour_secrets::allowlist::AllowlistMatcher::new(all_allow_patterns);
-            for w in &al_result.warnings {
-                warn!(warning = %w, "allowlist pattern warning");
-            }
-            let matcher = Arc::new(al_result.matcher);
-            info!(patterns = matcher.pattern_count(), "allowlist loaded");
-            Some(matcher)
-        };
+    let allowlist: Option<Arc<scour_secrets::AllowlistMatcher>> = if all_allow_patterns.is_empty() {
+        None
+    } else {
+        let al_result = scour_secrets::AllowlistMatcher::new(all_allow_patterns);
+        for w in &al_result.warnings {
+            warn!(warning = %w, "allowlist pattern warning");
+        }
+        let matcher = Arc::new(al_result.matcher);
+        info!(patterns = matcher.pattern_count(), "allowlist loaded");
+        Some(matcher)
+    };
     let length_policy = if cli.randomize_length {
         scour_secrets::LengthPolicy::Randomized
     } else {

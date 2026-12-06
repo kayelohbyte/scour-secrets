@@ -1,8 +1,8 @@
 # Library API Reference
 
-All public types are re-exported from the crate root (`scour_secrets::*`) for convenience. The table below summarises every module and its key exports.
+The public API is the crate root: everything below is `scour_secrets::<name>`. The modules inside the crate are private, so their layout is not part of the API. `scour_secrets::__internal` is shared with the `scour-secrets` binary and the tests, is hidden from the docs, and carries no compatibility promise. The sections group the exports by area.
 
-## Scanner Module (`scanner`)
+## Scanner
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -16,7 +16,7 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `StreamScanner::pattern_count()` | Number of compiled patterns. |
 | `StreamScanner::config()` / `store()` | Accessors for the scanner's config and mapping store. |
 | `StreamScanner::with_extra_literals(extra)` | Returns a new scanner with the same base patterns plus additional literal patterns. |
-| `StreamScanner::for_structured_pass(extra)` | Returns a new scanner for format-preserving structured-file passes. Filters out `_kv`-labeled patterns (those that match key+value pairs as a unit, which would corrupt YAML/JSON/TOML keys) and adds the provided extra literals. |
+| `StreamScanner::for_structured_pass(extra)` | Returns a new scanner for format-preserving structured-file passes: every base pattern plus the provided extra literals. Key-value (`_kv`) patterns replace only their value, and skip a value the structured pass already replaced. |
 | `ScanPattern` | A single detection pattern with category and label. |
 | `ScanPattern::from_regex(pattern, category, label)` | Create from a regex string. If the pattern contains a capture group 1 (`(…)`), only the captured bytes are replaced; bytes before and after group 1 within the full match are emitted verbatim. This lets you write context-anchored patterns like `glpat-([A-Za-z0-9]{20})` where the prefix is preserved but only the token value is redacted. If group 1 did not take part in a match (it sits in an untaken alternative), the first capture group that matched something is replaced instead. Patterns without a capture group replace the entire match. |
 | `ScanPattern::with_keywords(keywords)` | Gate a regex pattern on keywords: it only runs on a scan window containing at least one of them (ASCII case-insensitive). An empty list removes the gate. |
@@ -27,7 +27,21 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `ScanConfig::validate()` | Validate that `chunk_size > 0` and `overlap_size < chunk_size`. |
 | `ScanStats` | Results of a scan: `bytes_processed`, `bytes_output`, `matches_found`, `replacements_applied`, `pattern_counts: HashMap<String, u64>`. `pattern_counts` is keyed by the `label` field of each `ScanPattern` and counts how many times that pattern matched. Only the scanner path populates this map; structured-processor hits are counted in `matches_found` but are not broken down by label here. |
 
-## Store Module (`store`)
+## Pipeline
+
+`ContentPipeline` is the per-content redaction pipeline the CLI, archives and the MCP server share: structured pass, format-preserving scan, entropy.
+
+| Type / Function | Description |
+|-----------------|-------------|
+| `ContentPipeline::new(scanner, registry, store)` | A pipeline with no profiles, no fallback profiles, no entropy configs and `strict` off. Borrowed and `Copy`, so cheap to build per call. |
+| `with_profiles` / `with_fallback_profiles` / `with_entropy_configs` / `with_strict` | Builders. Fallback profiles (typically `FileTypeProfile::builtin_fallbacks(signals)`) are used for output only, never for discovery. |
+| `ContentPipeline::structured_base(content, filename)` | Run the structured pass. Returns `Some(StructuredOutput { bytes, field_edits, mapped })`, or `None` when no profile matches. |
+| `ContentPipeline::format_preserving_scanner(&mapped)` | The scanner to run over `StructuredOutput::bytes`: base patterns plus the mapped values as literals. |
+| `ContentPipeline::discover(content, filename)` / `discovered_literals(&mapped)` | Discovery pre-pass: map a file's field values so they are replaced wherever they recur. |
+| `ContentPipeline::apply_entropy(bytes, stats)` | Entropy step; a no-op with no entropy configs. |
+| `MappedValues` | The values a pass mapped. `MappedValues::whole_store(store)` takes every mapping in a store. |
+
+## Store
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -42,7 +56,7 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `MappingStore::iter_since(snapshot)` | Iterate entries added at or after `snapshot`. Still O(n) total, but avoids building a full `HashSet` of prior keys. Yields `(Category, original, replacement)`. |
 | `MappingStore::iter()` | Iterate all mappings. Yields `(Category, original, replacement)` triples. Not snapshot-consistent under concurrent inserts — call after all workers finish. |
 
-## Generator Module (`generator`)
+## Generator
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -55,7 +69,7 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `LengthPolicy` | `Preserve` (default) keeps each replacement's byte length equal to the original; `Randomized` draws the length from a per-category band, independent of the original (hides the secret's length while keeping output type-valid). |
 | `Generator::with_length_policy(policy)` | Builder on both `HmacGenerator` and `RandomGenerator`; returns the generator with the given `LengthPolicy`. Defaults to `Preserve`. |
 
-## Strategy Module (`strategy`)
+## Strategy
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -64,7 +78,7 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `EntropyMode` | Enum: `Deterministic { key: [u8; 32] }` or `Random`. |
 | `CategoryAwareStrategy`, `RandomString`, `RandomUuid`, `FakeIp`, `PreserveLength`, `HmacHash` | Six built-in strategy implementations (see [Pluggable Strategies](strategies.md)). |
 
-## Processor Module (`processor`)
+## Processor
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -74,7 +88,7 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `FileTypeProfile` | Associates a processor name, file extensions, include/exclude globs, field rules, and free-form options. |
 | `FieldRule` | Specifies a single field to sanitize. Fields: `pattern` (required), `category` (default `custom:field`), `label` (optional), `min_length` (optional — values shorter than this are passed through unchanged, useful with broad glob patterns like `*token*` to skip short non-secret values such as `"false"` or `"0"`), `sub_processor` (optional — name of processor to use when the field's value is an embedded structured document), `sub_fields` (optional — field rules applied by `sub_processor`). |
 
-## Archive Module (`processor::archive`)
+## Archive
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -86,7 +100,7 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `ArchiveStats` | Processing results: `files_processed`, `entries_skipped`, `entries_filtered`, `structured_hits`, `scanner_fallback`, `nested_archives`, `total_input_bytes`, `total_output_bytes`, `file_methods`, `file_scan_stats`. |
 | `DEFAULT_ARCHIVE_DEPTH` | Default maximum nesting depth for recursive archive processing (`5`). |
 
-## Report Module (`report`)
+## Report
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -98,7 +112,7 @@ All public types are re-exported from the crate root (`scour_secrets::*`) for co
 | `FileReport` | Per-file results: `path`, `matches`, `replacements`, `bytes_processed`, `bytes_output`, `pattern_counts`, `method`, and optional `log_context`. `pattern_counts` maps each pattern label to its hit count for that file; it is empty (`{}`) when no labeled patterns matched or when matches came exclusively from the structured processor pass. `method` is `"scanner"` for plain-text streaming, `"structured:<format>"` for structured files (e.g. `"structured:json"`), or a composite for archives. `log_context` is `null`/absent unless `--extract-context` was used. |
 | `FileReport::from_scan_stats(path, stats, method)` | Convenience constructor: converts `ScanStats` into a `FileReport`. |
 
-## Log Context Module (`log_context`)
+## Log Context
 
 Scans sanitized output for error/warning keywords and captures the surrounding lines as context windows — useful for feeding triage information to LLMs or dashboards without exposing raw logs.
 
@@ -122,7 +136,7 @@ Scans sanitized output for error/warning keywords and captures the surrounding l
 ### Example — in-memory
 
 ```rust
-use scour_secrets::log_context::{extract_context, LogContextConfig};
+use scour_secrets::{extract_context, LogContextConfig};
 
 let log = "INFO  startup\nERROR disk full\nINFO  retrying\nINFO  done";
 let config = LogContextConfig::new().with_context_lines(1);
@@ -138,7 +152,7 @@ assert_eq!(result.matches[0].after,  vec!["INFO  retrying"]);
 ### Example — streaming (large files)
 
 ```rust
-use scour_secrets::log_context::{extract_context_reader, LogContextConfig};
+use scour_secrets::{extract_context_reader, LogContextConfig};
 use std::io::BufReader;
 use std::fs::File;
 
@@ -187,7 +201,7 @@ When `--extract-context` is used, each file entry in the report's `files` array 
 
 `log_context` is omitted entirely from a file entry when `--extract-context` was not used.
 
-## Atomic I/O Module (`atomic`)
+## Atomic I/O
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -197,11 +211,11 @@ When `--extract-context` is used, each file entry in the report's `files` array 
 | `atomic_write(dest, data)` | Convenience: write `&[u8]` atomically to a path in one call. |
 | `atomic_write_private(dest, data)` / `AtomicFileWriter::new_private(dest)` | Same, but the file is created owner-only (0600 on Unix) — for content containing secrets. |
 
-## Secrets Module (`secrets`)
+## Secrets
 
 | Type / Function | Description |
 |-----------------|-------------|
-| `builtin_rules::{private_key_entries, gitleaks_entries, builtin_detector_entries}` | The code-side detector packs the CLI layers into its baseline: whole private-key blocks, and the imported gitleaks ruleset. Each returns `Vec<SecretEntry>` for `entries_to_patterns`. |
+| `builtin_detector_entries()` | The code-side detector packs the CLI layers into its baseline: whole private-key blocks and the imported gitleaks ruleset, as `Vec<SecretEntry>` for `entries_to_patterns`. |
 | `SecretEntry` | A single secret: `pattern`, `kind` (`"regex"`, `"literal"`, `"allow"`, `"entropy"`, or `"field-name"`), `category`, `label`, `values` (optional `Vec<String>` for compact multi-value `kind: allow` entries), `min_length` / `max_length` (optional — `regex`/`literal` matches outside these byte bounds are discarded; `max_length` also caps greedy patterns), plus `threshold` and `charset` for `entropy` / `field-name` entries (`threshold` also gates a `regex` entry's captured secret on entropy), and `keywords` (optional `Vec<String>` — a `regex` entry then only runs on scanned text containing one of them, ASCII case-insensitive, like a gitleaks rule's keywords). Construct with `SecretEntry::new(pattern, kind, category)` + `with_*` builders. Zeroized on drop. |
 | `SecretsFormat` | Enum: `Json`, `Yaml`, `Toml`. |
 | `load_secrets_auto(data, password, format, force_plaintext)` | Detect encrypted vs plaintext and load secret patterns accordingly. Returns `AutoLoadedSecrets { patterns, warnings, allow_patterns, was_encrypted }`. |
@@ -210,10 +224,10 @@ When `--extract-context` is used, each file entry in the report's `files` array 
 | `decrypt_secrets(encrypted, password)` | Decrypt and return `Zeroizing<Vec<u8>>`. |
 | `parse_secrets(content, format)` | Parse plaintext secrets into `Vec<SecretEntry>`. |
 | `serialize_secrets(entries, format)` | Serialize `Vec<SecretEntry>` back to JSON, YAML, or TOML bytes. |
-| `entries_to_patterns(entries)` | Convert `Vec<SecretEntry>` to `(Vec<ScanPattern>, warnings)`. Patterns that fail to compile are skipped and returned in warnings. |
+| `entries_to_patterns(entries)` | Convert `Vec<SecretEntry>` to a `PatternCompileResult`, `(Vec<ScanPattern>, warnings)`. Patterns that fail to compile are skipped and returned in warnings. |
 | `parse_category(s)` | Parse a category string (`"email"`, `"custom:tag"`, etc.) into a `Category`. |
 
-## Allowlist Module (`allowlist`)
+## Allowlist
 
 The allowlist suppresses specific values from sanitization. Values that match an allowlist entry are returned unchanged and are **not** recorded in the `MappingStore` — they will pass through in every file processed in the same run.
 
@@ -239,7 +253,7 @@ The allowlist suppresses specific values from sanitization. Values that match an
 | `*` | Anything |
 
 ```rust
-use scour_secrets::allowlist::AllowlistMatcher;
+use scour_secrets::AllowlistMatcher;
 
 let result = AllowlistMatcher::new(vec![
     "localhost".into(),
@@ -261,7 +275,7 @@ assert!(cs.is_allowed("MyToken"));
 assert!(!cs.is_allowed("mytoken"));
 ```
 
-## LLM Module (`llm`)
+## LLM
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -271,7 +285,7 @@ assert!(!cs.is_allowed("mytoken"));
 | `LlmEntry` / `LlmPathEntry` | (label, sanitized content) / (label, absolute path) pairs consumed by the formatters. |
 | `PROMPT_PREAMBLE`, `TEMPLATE_TROUBLESHOOT`, `TEMPLATE_REVIEW_CONFIG`, `TEMPLATE_REVIEW_SECURITY` | The raw template constants. |
 
-## Strip-Values Module (`strip_values`)
+## Strip-Values
 
 | Type / Function | Description |
 |-----------------|-------------|
@@ -285,14 +299,14 @@ assert!(!cs.is_allowed("mytoken"));
 | `SanitizeReport::to_sarif()` | SARIF 2.1.0 output for code-scanning ingestion. |
 | `SanitizeReport::to_html()` | Self-contained HTML report. |
 
-## Error Module (`error`)
+## Error
 
 | Type | Description |
 |------|-------------|
 | `SanitizeError` | Non-exhaustive error enum: `CapacityExceeded`, `InvalidSeedLength`, `IoError`, `ParseError`, `RecursionDepthExceeded`, `InputTooLarge`, `PatternCompileError`, `InvalidConfig`, `SecretsEmptyPassword`, `SecretsTooShort`, `SecretsDecryptFailed`, `SecretsCipherError(String)`, `SecretsFormatError { format, message }`, `SecretsInvalidUtf8(String)`, `SecretsPasswordRequired`, `ArchiveError`. |
 | `Result<T>` | Type alias for `std::result::Result<T, SanitizeError>`. |
 
-## Category Module (`category`)
+## Category
 
 | Type | Description |
 |------|-------------|

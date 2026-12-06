@@ -13,11 +13,11 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::processor::json_proc::JsonProcessor;
-use scour_secrets::processor::{FieldRule, FileTypeProfile, Processor, ProcessorRegistry};
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::__internal::JsonProcessor;
+use scour_secrets::{FieldRule, FileTypeProfile, Processor, ProcessorRegistry};
+use scour_secrets::MappingStore;
 use std::sync::Arc;
 
 fuzz_target!(|data: &[u8]| {

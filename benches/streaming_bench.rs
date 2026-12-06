@@ -2,12 +2,12 @@
 
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rayon::prelude::*;
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::processor::archive::ArchiveProcessor;
-use scour_secrets::processor::ProcessorRegistry;
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::store::MappingStore;
+use scour_secrets::ArchiveProcessor;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::ProcessorRegistry;
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
 use std::io::Cursor;
 use std::sync::Arc;
 
