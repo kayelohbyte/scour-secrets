@@ -161,6 +161,8 @@ fn run_wide_seeding_skips_four_digit_values() {
 #[cfg(feature = "archive")]
 mod archive {
     use super::*;
+    use std::io::{Cursor, Read, Write};
+    use std::path::Path;
 
     pub(super) fn tar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -179,6 +181,48 @@ mod archive {
         buf
     }
 
+    pub(super) fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    /// Every entry of a tar file as `(name, text)`.
+    pub(super) fn tar_entries(path: &Path) -> Vec<(String, String)> {
+        let mut ar = tar::Archive::new(fs::File::open(path).unwrap());
+        ar.entries()
+            .unwrap()
+            .map(|e| {
+                let mut e = e.unwrap();
+                let name = e.path().unwrap().to_string_lossy().into_owned();
+                let mut s = String::new();
+                e.read_to_string(&mut s).unwrap();
+                (name, s)
+            })
+            .collect()
+    }
+
+    /// Every entry of a zip file as `(name, text)`.
+    pub(super) fn zip_entries(path: &Path) -> Vec<(String, String)> {
+        let mut ar = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        (0..ar.len())
+            .map(|i| {
+                let mut e = ar.by_index(i).unwrap();
+                let mut s = String::new();
+                e.read_to_string(&mut s).unwrap();
+                (e.name().to_string(), s)
+            })
+            .collect()
+    }
+
     #[test]
     fn malformed_archive_entry_warns_with_entry_name_only() {
         let ws = Workspace::new();
@@ -192,5 +236,92 @@ mod archive {
             "warning naming the entry expected: {err}"
         );
         assert!(!err.contains(CANARY), "warning must not echo values: {err}");
+    }
+
+    fn write_archive(ws: &Workspace, zip: bool) -> &'static str {
+        let bad = malformed_yaml();
+        let entries: [(&str, &[u8]); 2] = [
+            ("conf/bad.yaml", bad.as_bytes()),
+            ("conf/good.yaml", b"password: fine-value-1\n"),
+        ];
+        if zip {
+            fs::write(ws.path("bundle.zip"), zip_bytes(&entries)).unwrap();
+            "bundle.zip"
+        } else {
+            fs::write(ws.path("bundle.tar"), tar_bytes(&entries)).unwrap();
+            "bundle.tar"
+        }
+    }
+
+    fn strict_fails_on_malformed_entry(zip: bool) {
+        let ws = Workspace::new();
+        let name = write_archive(&ws, zip);
+        let out = ws.run(&[name], &["--strict"]);
+        assert!(!out.status.success(), "strict archive run must fail");
+        let err = stderr(&out);
+        assert!(
+            err.contains("conf/bad.yaml"),
+            "error names the entry: {err}"
+        );
+        assert!(!err.contains(CANARY), "error must not echo values: {err}");
+        assert!(
+            ws.out_dir_entries().is_empty(),
+            "no output on failure: {:?}",
+            ws.out_dir_entries()
+        );
+    }
+
+    fn non_strict_sanitizes_malformed_entry(zip: bool) {
+        let ws = Workspace::new();
+        ws.write(
+            "secrets.json",
+            &format!(r#"[{{"pattern":"{CANARY}","kind":"literal","category":"custom:canary"}}]"#),
+        );
+        let name = write_archive(&ws, zip);
+        let out = ws.run(&[name], &[]);
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
+        let outputs = ws.out_dir_entries();
+        assert_eq!(outputs.len(), 1, "one output archive: {outputs:?}");
+        let path = ws.path("out").join(&outputs[0]);
+        let entries = if zip {
+            zip_entries(&path)
+        } else {
+            tar_entries(&path)
+        };
+        assert_eq!(entries.len(), 2);
+        for (entry, text) in &entries {
+            assert!(!text.contains(CANARY), "{entry} leaked: {text}");
+            assert!(!text.contains("fine-value-1"), "{entry} leaked: {text}");
+        }
+    }
+
+    #[test]
+    fn strict_fails_on_malformed_tar_entry() {
+        strict_fails_on_malformed_entry(false);
+    }
+
+    #[test]
+    fn strict_fails_on_malformed_zip_entry() {
+        strict_fails_on_malformed_entry(true);
+    }
+
+    #[test]
+    fn non_strict_sanitizes_malformed_tar_entry() {
+        non_strict_sanitizes_malformed_entry(false);
+    }
+
+    #[test]
+    fn non_strict_sanitizes_malformed_zip_entry() {
+        non_strict_sanitizes_malformed_entry(true);
+    }
+
+    /// `--max-structured-size` applies inside archives: an entry over the
+    /// limit is not parsed, so a malformed one cannot fail a strict run.
+    #[test]
+    fn max_structured_size_applies_to_archive_entries() {
+        let ws = Workspace::new();
+        let name = write_archive(&ws, false);
+        let out = ws.run(&[name], &["--strict", "--max-structured-size", "8"]);
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
     }
 }
