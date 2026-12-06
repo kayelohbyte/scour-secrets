@@ -56,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   value such as `8080` or `2026` found by a profile became a literal for
   every file in the run, rewriting ports and years in unrelated logs. The
   run-wide scanner now uses the same seeding rule as the per-file pass.
+- **Bounded memory for archive entries without a size hint.** A
+  profile-matched entry whose size was unknown (or understated) was read
+  into memory whole before parsing. The read now stops one byte past
+  `--max-structured-size`, and a larger entry streams through the scanner.
 - **A structured file that falls back to the scanner keeps discovered
   values redacted.** When a profile-matched file failed to parse, or was
   over `--max-structured-size`, it was scanned without the values

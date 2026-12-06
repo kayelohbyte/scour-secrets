@@ -166,11 +166,23 @@ impl ArchiveProcessor {
 
         if !self.force_text && within_size_cap {
             if let Some(profile) = self.find_profile(filename) {
-                // Structured processors need the full content in memory.
+                // Structured processors need the full content in memory. Read
+                // at most one byte past the limit: an entry with no size hint
+                // must not grow the heap without bound. One over the limit is
+                // streamed instead, with the bytes already read put back in
+                // front of the rest.
+                let limit = self.max_structured_size;
                 let mut content = Vec::new();
-                reader.read_to_end(&mut content).map_err(|e| {
-                    SanitizeError::ArchiveError(format!("read entry '{filename}': {e}"))
-                })?;
+                (&mut *reader)
+                    .take(limit + 1)
+                    .read_to_end(&mut content)
+                    .map_err(|e| {
+                        SanitizeError::ArchiveError(format!("read entry '{filename}': {e}"))
+                    })?;
+                if content.len() as u64 > limit {
+                    let mut chained = io::Cursor::new(content).chain(reader);
+                    return self.scan_streaming(filename, &mut chained, writer, stats);
+                }
 
                 stats.total_input_bytes += content.len() as u64;
 

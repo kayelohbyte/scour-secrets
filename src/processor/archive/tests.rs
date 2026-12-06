@@ -207,6 +207,42 @@ fn entropy_skip_is_reported_for_over_cap_entries() {
     entropy_skip_is_reported(Some(STRUCTURED_ENTRY_SIZE + 1));
 }
 
+/// An entry with no size hint used to be read into memory whole before the
+/// structured pass. The read is now bounded by the structured-size limit; an
+/// entry over it streams through the scanner with nothing lost.
+#[test]
+fn hintless_entry_read_is_bounded() {
+    let proc = make_archive_processor().with_max_structured_size(64);
+    // Valid JSON, so without the bound it would be parsed structurally.
+    let data = format!(
+        r#"{{"note":"contact alice@corp.com","pad":"{}","tail":"bob@corp.com tail-marker"}}"#,
+        " ".repeat(200)
+    )
+    .into_bytes();
+
+    let mut out = Vec::new();
+    let mut stats = ArchiveStats::default();
+    proc.sanitize_entry("big.json", &mut &data[..], &mut out, &mut stats, None, 0)
+        .unwrap();
+
+    assert_eq!(
+        stats.file_methods["big.json"], "scanner",
+        "streamed, not parsed"
+    );
+    assert_eq!(
+        stats.total_input_bytes,
+        data.len() as u64,
+        "every byte read once"
+    );
+    let text = String::from_utf8_lossy(&out);
+    assert!(
+        !text.contains("alice@corp.com") && !text.contains("bob@corp.com"),
+        "{text}"
+    );
+    assert!(text.starts_with(r#"{"note":""#), "head kept: {text}");
+    assert!(text.ends_with(" tail-marker\"}"), "tail kept: {text}");
+}
+
 // -- Tar tests ----------------------------------------------------------
 
 fn build_test_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
