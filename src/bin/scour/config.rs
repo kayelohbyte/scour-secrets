@@ -145,22 +145,27 @@ pub(crate) fn find_project_config_from(dir: &Path) -> Option<PathBuf> {
 ///
 /// Resolution order:
 /// 1. `SCOUR_SECRETS_NO_CONFIG=1` → skip (returns `None`).
-/// 2. `SCOUR_SECRETS_CONFIG=<path>` → use that file if it exists.
+/// 2. `SCOUR_SECRETS_CONFIG=<path>` → that file; an error if it is not a file.
 /// 3. Walk up from CWD looking for `.scour-secrets.yaml`.
-pub(crate) fn find_project_config() -> Option<PathBuf> {
+pub(crate) fn find_project_config() -> Result<Option<PathBuf>, String> {
     if std::env::var("SCOUR_SECRETS_NO_CONFIG").as_deref() == Ok("1") {
-        return None;
+        return Ok(None);
     }
-    if let Ok(explicit) = std::env::var("SCOUR_SECRETS_CONFIG") {
-        let p = PathBuf::from(&explicit);
+    if let Some(explicit) = std::env::var_os("SCOUR_SECRETS_CONFIG") {
+        let p = PathBuf::from(explicit);
         if p.is_file() {
-            return Some(p);
+            return Ok(Some(p));
         }
-        eprintln!("warning: SCOUR_SECRETS_CONFIG={explicit} does not exist — ignoring");
-        return None;
+        return Err(format!(
+            "SCOUR_SECRETS_CONFIG names {}, which is not a file. \
+             Fix the path, or skip project config with SCOUR_SECRETS_NO_CONFIG=1",
+            p.display()
+        ));
     }
-    let cwd = std::env::current_dir().ok()?;
-    find_project_config_from(&cwd)
+    let Ok(cwd) = std::env::current_dir() else {
+        return Ok(None);
+    };
+    Ok(find_project_config_from(&cwd))
 }
 
 /// Parse a `.scour-secrets.yaml` file. Returns `(config, config_dir)` so relative
@@ -386,7 +391,7 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
         println!("Project config: (skipped — SCOUR_SECRETS_NO_CONFIG=1)");
         return Ok(());
     }
-    match find_project_config() {
+    match find_project_config().map_err(|e| (e, 1))? {
         None => {
             println!(
                 "Project config: (none — no .scour-secrets.yaml found in this directory or its parents)"
@@ -779,7 +784,7 @@ quiet: true
         std::env::set_var("SCOUR_SECRETS_NO_CONFIG", "1");
         let result = find_project_config();
         std::env::remove_var("SCOUR_SECRETS_NO_CONFIG");
-        assert!(result.is_none());
+        assert_eq!(result, Ok(None));
     }
 
     #[test]
@@ -792,16 +797,21 @@ quiet: true
         std::env::set_var("SCOUR_SECRETS_CONFIG", path.to_str().unwrap());
         let result = find_project_config();
         std::env::remove_var("SCOUR_SECRETS_CONFIG");
-        assert_eq!(result, Some(path));
+        assert_eq!(result, Ok(Some(path)));
     }
 
     #[test]
-    fn find_project_config_returns_none_for_nonexistent_explicit_path() {
+    fn find_project_config_rejects_nonexistent_explicit_path() {
         let _guard = env_lock();
         std::env::remove_var("SCOUR_SECRETS_NO_CONFIG");
         std::env::set_var("SCOUR_SECRETS_CONFIG", "/nonexistent/path/custom.yaml");
         let result = find_project_config();
         std::env::remove_var("SCOUR_SECRETS_CONFIG");
-        assert!(result.is_none());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("/nonexistent/path/custom.yaml")
+                && err.contains("SCOUR_SECRETS_NO_CONFIG"),
+            "{err}"
+        );
     }
 }

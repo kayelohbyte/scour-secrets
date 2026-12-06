@@ -96,3 +96,45 @@ fn a_valid_project_config_still_applies() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn missing_explicit_project_config_is_an_error() {
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("nope.yaml");
+    fs::write(dir.path().join("in.txt"), "contact alice@corp.com\n").unwrap();
+    for args in [
+        &["in.txt", "-o", "-", "--no-write-back"][..],
+        &["show-config"][..],
+    ] {
+        let out = run(dir.path(), args, &[("SCOUR_SECRETS_CONFIG", &missing)]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?} stderr: {stderr}");
+        assert!(
+            stderr.contains("SCOUR_SECRETS_CONFIG") && stderr.contains("nope.yaml"),
+            "{args:?} stderr: {stderr}"
+        );
+        assert!(out.stdout.is_empty() || args[0] == "show-config");
+    }
+}
+
+#[test]
+fn no_config_skips_a_missing_explicit_project_config() {
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("nope.yaml");
+    fs::write(dir.path().join("in.txt"), "contact alice@corp.com\n").unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_scour-secrets"));
+    let out = cmd
+        .current_dir(dir.path())
+        .args(["in.txt", "-o", "-", "--no-write-back"])
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_NO_CONFIG", "1")
+        .env("SCOUR_SECRETS_CONFIG", &missing)
+        .env("HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

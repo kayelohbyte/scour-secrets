@@ -153,7 +153,7 @@ fn apply_project_config_layer(cli: &mut Cli, pc: SanitizeConfig, config_dir: &st
 
 pub(super) fn merge_settings(mut cli: Cli) -> Result<Cli, String> {
     apply_settings_layer(&mut cli, load_settings()?);
-    if let Some(project_config_path) = find_project_config() {
+    if let Some(project_config_path) = find_project_config()? {
         let (pc, config_dir) = load_project_config(&project_config_path)?;
         apply_project_config_layer(&mut cli, pc, &config_dir);
     }

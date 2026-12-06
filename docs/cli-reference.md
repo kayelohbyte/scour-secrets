@@ -43,7 +43,7 @@ For the full `settings.yaml` key reference and an annotated example, see the [Se
 |----------|--------|
 | `XDG_CONFIG_HOME` | Overrides `~/.config` for the config dir base (Unix/macOS). |
 | `SCOUR_SECRETS_APPS_DIR` | Overrides the apps directory (default: `<config-dir>/apps/`). |
-| `SCOUR_SECRETS_CONFIG` | Explicit path to a project config file; overrides the cwd-walk. |
+| `SCOUR_SECRETS_CONFIG` | Explicit path to a project config file; overrides the cwd-walk. A path that is not a file is an error. |
 | `SCOUR_SECRETS_NO_CONFIG=1` | Skip project `.scour-secrets.yaml` loading entirely. |
 | `SCOUR_SECRETS_NO_SETTINGS=1` | Skip global `settings.yaml` loading entirely. |
 | `SCOUR_SECRETS_LOG` | Default log level when `--log-level` is not passed (`off`, `error`, `warn`, `info`, `debug`, `trace`). |
