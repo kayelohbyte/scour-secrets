@@ -39,6 +39,14 @@ impl Repo {
             dir,
         };
         r.git(&["init", "-q", "-b", "main"]);
+        // Never touch an outer repository: a test run from inside a git hook
+        // inherits GIT_DIR, and every command below would act on it.
+        let git_dir = r.git(&["rev-parse", "--absolute-git-dir"]);
+        let git_dir = String::from_utf8_lossy(&git_dir.stdout);
+        assert!(
+            Path::new(git_dir.trim()).starts_with(&r.home),
+            "test repo resolved outside its temp dir: {git_dir}"
+        );
         r.git(&["config", "user.email", "t@example.invalid"]);
         r.git(&["config", "user.name", "t"]);
         r.git(&["config", "commit.gpgsign", "false"]);
@@ -52,6 +60,14 @@ impl Repo {
             std::env::var("PATH").unwrap_or_default()
         );
         let mut c = Command::new(program);
+        // A hook (or any git-driven caller) exports GIT_DIR, GIT_INDEX_FILE
+        // and friends; inherited, they redirect these git calls to the
+        // caller's repository.
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                c.env_remove(key);
+            }
+        }
         c.current_dir(&self.dir)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join("cfg"))
@@ -148,7 +164,8 @@ fn pre_commit_scan_skip_env_still_works() {
 fn pre_push_scan_blocks_a_pushed_secret() {
     let r = Repo::new();
     let remote = r.home.join("remote.git");
-    let out = Command::new("git")
+    let out = r
+        .cmd("git")
         .args(["init", "-q", "--bare"])
         .arg(&remote)
         .output()
