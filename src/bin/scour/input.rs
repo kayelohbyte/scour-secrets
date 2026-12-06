@@ -90,11 +90,9 @@ pub(crate) fn is_structured_filename(filename: &str) -> bool {
             | "env"
             | "properties"
             | "toml"
-    ) || filename
-        .rsplit('/')
-        .next()
-        .unwrap_or(filename)
-        .starts_with(".env")
+    ) || std::path::Path::new(filename)
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(".env"))
 }
 
 /// Derive a default output path for archive files.
