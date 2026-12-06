@@ -23,7 +23,10 @@
 //! 4. REST API — the ID after `projects`/`groups`/`users`/`namespaces`, with
 //!    `%2F`-encoded namespaces split into their parts.
 //! 5. Bare / legacy routes (`/ns/proj`, `/ns/proj/merge_requests/7`) —
-//!    segments up to the first route keyword.
+//!    segments up to the first route keyword. This is the weakest shape (a
+//!    scanner probe like `/config` or `/actuator/gateway/routes` looks the
+//!    same), so these segments are replaced in the value but never recorded:
+//!    they are not seeded run-wide or written back.
 //! 6. Query strings: identity keys (`username`, `search`, …) at any length,
 //!    other values of ≥ 8 bytes (`?private_token=…`), keys kept; protocol
 //!    values (`service=git-upload-pack`) kept.
@@ -32,7 +35,8 @@
 //! these shapes accounts for is reported as unrecognised, and the caller
 //! replaces it whole with the rule's category — it is never passed through.
 //!
-//! Guards: route keywords, Linux root directories without a `/-/` route
+//! Guards: route keywords, GitLab's reserved top-level names (never a
+//! namespace), Linux root directories without a `/-/` route
 //! (`/var/opt/gitlab/…` is a filesystem path), pure-numeric IDs, and
 //! segments shorter than 2 bytes are never treated as identity.
 
@@ -144,6 +148,49 @@ const ROUTE_KEYWORDS: &[&str] = &[
     "allowed",
 ];
 
+/// Names GitLab reserves at the top level (`Gitlab::PathRegex::
+/// TOP_LEVEL_ROUTES`): no user or group can have them, so a path starting
+/// with one never has a namespace there. Later segments are still checked
+/// (`/admin/users/<name>`), and fail closed when no shape fits. `-`,
+/// `groups`, `users` and `api` are left out: they have shapes of their own.
+const TOP_LEVEL_ROUTES: &[&str] = &[
+    ".well-known",
+    "404.html",
+    "422.html",
+    "500.html",
+    "502.html",
+    "503.html",
+    "admin",
+    "apple-touch-icon.png",
+    "assets",
+    "dashboard",
+    "deploy.html",
+    "explore",
+    "favicon.ico",
+    "favicon.png",
+    "health_check",
+    "help",
+    "import",
+    "jwt",
+    "login",
+    "o",
+    "oauth",
+    "profile",
+    "projects",
+    "public",
+    "robots.txt",
+    "s",
+    "search",
+    "sitemap",
+    "sitemap.xml",
+    "sitemap.xml.gz",
+    "slash-command-logo.png",
+    "snippets",
+    "unsubscribes",
+    "uploads",
+    "v2",
+];
+
 /// Filesystem roots — a path starting with one of these is a Linux path
 /// (`/var/opt/gitlab/git-data`), not a GitLab route; never decomposed.
 const LINUX_ROOTS: &[&str] = &[
@@ -169,6 +216,14 @@ fn is_identity(seg: &str) -> bool {
 /// phase-2 literal propagates word-bounded).
 fn replace_segment(seg: &str, store: &MappingStore) -> Result<String> {
     Ok(store.get_or_insert(&Category::Name, seg)?.to_string())
+}
+
+/// Replace a weak-signal segment (a bare route) without recording it, so it
+/// is never seeded run-wide or saved: it may be a scanner probe word.
+fn replace_segment_unrecorded(seg: &str, store: &MappingStore) -> Result<String> {
+    Ok(store
+        .get_or_insert_unrecorded(&Category::Name, seg)?
+        .to_string())
 }
 
 /// Scrub the identity segments of a GitLab route path / clone path / command
@@ -352,13 +407,19 @@ fn scrub_path(path: &str, store: &MappingStore) -> Result<Option<String>> {
     // Segments from this index on are route arguments (branch names, file
     // paths) after a recognised shape, and are not identity-checked.
     let mut args_from = segments.len();
+    // Shape 5 (a bare route) is a weak signal: replace, but do not record.
+    let mut weak = false;
 
     if let Some(dash_idx) = dash {
         // Shape 1: everything before `/-/` is namespace/project — keywords
         // included (a project may be named `issues`), except a leading
         // `groups` prefix.
+        // A reserved top-level route (`/uploads/-/system/…`) holds no
+        // namespace at all.
         let start = if segments[first_idx] == "groups" {
             first_idx + 1
+        } else if TOP_LEVEL_ROUTES.contains(&segments[first_idx]) {
+            dash_idx
         } else {
             first_idx
         };
@@ -401,7 +462,9 @@ fn scrub_path(path: &str, store: &MappingStore) -> Result<Option<String>> {
             }
         }
         args_from = first_idx;
-    } else if !is_route_keyword(segments[first_idx]) {
+    } else if !is_route_keyword(segments[first_idx])
+        && !TOP_LEVEL_ROUTES.contains(&segments[first_idx])
+    {
         // Shape 5: legacy / bare namespace route (`/ns/proj`,
         // `/ns/proj/merge_requests/7`, `ns/proj` clone path) — segments up to
         // the first route keyword are namespace/project. A dotted segment
@@ -413,6 +476,7 @@ fn scrub_path(path: &str, store: &MappingStore) -> Result<Option<String>> {
             i += 1;
         }
         args_from = i;
+        weak = true;
     }
 
     // Fail closed: a possible identity segment no shape accounted for.
@@ -424,7 +488,9 @@ fn scrub_path(path: &str, store: &MappingStore) -> Result<Option<String>> {
 
     let mut out: Vec<String> = Vec::with_capacity(segments.len());
     for (i, seg) in segments.iter().enumerate() {
-        if identity[i] {
+        if identity[i] && weak {
+            out.push(replace_segment_unrecorded(seg, store)?);
+        } else if identity[i] {
             // Preserve `.git` / `.wiki.git` suffixes.
             let (bare, suffix) = strip_git_suffix(seg);
             out.push(format!("{}{suffix}", replace_segment(bare, store)?));
@@ -653,6 +719,63 @@ mod tests {
         let out = scrub("/api/v4/users?username=jdoe&state=active", &s).unwrap();
         assert!(!out.contains("jdoe"), "{out}");
         assert!(out.contains("state=active"), "{out}");
+    }
+
+    /// GitLab reserves these top-level names (Gitlab::PathRegex
+    /// TOP_LEVEL_ROUTES), so no group or user can have them: what follows is
+    /// route, not identity. `/uploads/-/system/…` used to be read as a
+    /// namespace `uploads` and seeded run-wide.
+    #[test]
+    fn reserved_top_level_routes_are_never_namespaces() {
+        let s = store();
+        for v in [
+            "/uploads/-/system/user/avatar/1/avatar.png",
+            "/assets",
+            "/-/health",
+        ] {
+            assert_eq!(scrub(v, &s).as_deref(), Some(v), "{v}");
+        }
+        // Not a namespace, but a later segment no shape accounts for still
+        // fails closed rather than passing through.
+        assert_eq!(scrub("/uploads/user/x", &s), None);
+        assert_eq!(s.len(), 0, "nothing recorded");
+    }
+
+    /// A bare route (`/config`, `/actuator/gateway/routes`) is the weakest
+    /// shape: it may be a group page or a scanner probe. Its segments are
+    /// replaced in the value but never recorded, so they are not seeded as
+    /// run-wide literals or saved to the discovered overlay, where a common
+    /// word would rewrite JSON keys and file names everywhere.
+    #[test]
+    fn bare_route_segments_are_replaced_but_not_recorded() {
+        let s = store();
+        for v in [
+            "/config",
+            "/version",
+            "/actuator/gateway/routes",
+            "/acme/secret-proj",
+        ] {
+            let out = scrub(v, &s).expect(v);
+            assert_ne!(out, v);
+            for seg in v.split('/').filter(|x| !x.is_empty()) {
+                assert!(!out.split('/').any(|o| o == seg), "{v} -> {out}");
+            }
+        }
+        assert_eq!(s.len(), 0, "bare-route segments must not be recorded");
+        // The same value keeps one replacement within the run.
+        assert_eq!(scrub("/config", &s), scrub("/config", &s));
+    }
+
+    /// A strong shape still records, and a bare route seen first shares its
+    /// replacement with the later strong one.
+    #[test]
+    fn strong_shapes_record_and_share_bare_replacements() {
+        let s = store();
+        let bare = scrub("/acme", &s).unwrap();
+        let strong = scrub("/acme/proj/-/issues", &s).unwrap();
+        assert!(strong.starts_with(&bare), "{bare} vs {strong}");
+        assert!(s.forward_lookup(&Category::Name, "acme").is_some());
+        assert!(s.forward_lookup(&Category::Name, "proj").is_some());
     }
 
     #[test]

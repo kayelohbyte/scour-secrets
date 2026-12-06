@@ -170,6 +170,10 @@ pub struct MappingStore {
     /// values of one category never share a replacement. Replacements are
     /// not secret, so these need no zeroizing.
     taken: DashMap<Category, Arc<DashSet<CompactString>>>,
+    /// Unrecorded mappings from [`MappingStore::get_or_insert_unrecorded`]:
+    /// weak-signal values that are replaced consistently but never seeded,
+    /// iterated or persisted. Their replacements are in `taken` too.
+    unrecorded: DashMap<Category, Arc<DashMap<ZeroizingString, CompactString>>>,
     /// Replacement generator (HMAC deterministic or CSPRNG random).
     generator: Arc<dyn ReplacementGenerator>,
     /// Current number of mappings (atomic for lock-free reads).
@@ -316,6 +320,7 @@ impl MappingStore {
         Self {
             forward: DashMap::with_capacity(32),
             taken: DashMap::with_capacity(32),
+            unrecorded: DashMap::new(),
             generator,
             len: AtomicUsize::new(0),
             capacity_limit,
@@ -334,6 +339,7 @@ impl MappingStore {
         Self {
             forward: DashMap::with_capacity(32),
             taken: DashMap::with_capacity(32),
+            unrecorded: DashMap::new(),
             generator,
             len: AtomicUsize::new(0),
             capacity_limit,
@@ -447,7 +453,7 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     was_inserted = true;
-                    (self.claim_replacement(category, original), insertion_index)
+                    (self.adopt_or_claim(category, original), insertion_index)
                 })
                 .value()
                 .0
@@ -466,7 +472,7 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     let insertion_index = self.len.fetch_add(1, Ordering::AcqRel);
-                    (self.claim_replacement(category, original), insertion_index)
+                    (self.adopt_or_claim(category, original), insertion_index)
                 })
                 .value()
                 .0
@@ -474,6 +480,67 @@ impl MappingStore {
 
             Ok(result)
         }
+    }
+
+    /// Map `original` like [`Self::get_or_insert`], but without recording it:
+    /// the value never appears in [`Self::iter`], [`Self::iter_since`],
+    /// [`record_mapped`] or [`Self::len`], so it is not seeded as a literal
+    /// or written back. For weak signals, such as a bare URL path segment
+    /// that may be a group name or a scanner probe (`/config`), which should
+    /// be replaced where found but must not rewrite the word everywhere.
+    ///
+    /// A value already mapped normally keeps that replacement. If it is
+    /// mapped normally later, it takes over this replacement, so the two
+    /// stay consistent.
+    ///
+    /// # Errors
+    ///
+    /// None at present; returns `Result` like [`Self::get_or_insert`].
+    pub fn get_or_insert_unrecorded(
+        &self,
+        category: &Category,
+        original: &str,
+    ) -> Result<CompactString> {
+        if is_redaction_mask(original) {
+            return Ok(CompactString::new(original));
+        }
+        if let Some(al) = &self.allowlist {
+            if al.is_allowed(original) {
+                return Ok(CompactString::new(original));
+            }
+        }
+        if let Some(existing) = self.forward_lookup(category, original) {
+            return Ok(existing);
+        }
+        let map = match self.unrecorded.get(category) {
+            Some(m) => Arc::clone(m.value()),
+            None => Arc::clone(
+                self.unrecorded
+                    .entry(category.clone())
+                    .or_insert_with(|| Arc::new(DashMap::new()))
+                    .value(),
+            ),
+        };
+        if let Some(existing) = map.get(original) {
+            return Ok(existing.value().clone());
+        }
+        let replacement = map
+            .entry(ZeroizingString(original.to_owned()))
+            .or_insert_with(|| self.claim_replacement(category, original))
+            .value()
+            .clone();
+        Ok(replacement)
+    }
+
+    /// The replacement for a value being recorded: the one an unrecorded
+    /// mapping already gave it, else a newly claimed one.
+    fn adopt_or_claim(&self, category: &Category, original: &str) -> CompactString {
+        if let Some(map) = self.unrecorded.get(category) {
+            if let Some(existing) = map.value().get(original) {
+                return existing.value().clone();
+            }
+        }
+        self.claim_replacement(category, original)
     }
 
     /// Generate a replacement for `original` that no other value of
@@ -590,6 +657,7 @@ impl MappingStore {
         // only, so no concurrent access should be in flight.
         self.forward.clear();
         self.taken.clear();
+        self.unrecorded.clear();
         self.len.store(0, Ordering::Release);
     }
 

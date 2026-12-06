@@ -2778,3 +2778,100 @@ fn apps_update_migrates_discovered_literals() {
         "discovered entry must move to the overlay; got:\n{overlay}"
     );
 }
+
+/// Live-test regression: scanner probes in the workhorse log (`/version`,
+/// `/config`, `/actuator/gateway/routes`, `/uploads/-/…`) taught `--app
+/// gitlab` common words as names. They were replaced bundle-wide (the
+/// `"version"` JSON key, `text/html`, file names) and saved to the
+/// discovered overlay. Bare-route segments now stay local to the URI, and
+/// reserved top-level routes are never namespaces; a real project path in
+/// a `/-/` route is still scrubbed everywhere.
+#[test]
+fn workhorse_probe_paths_do_not_rewrite_common_words() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("bundle");
+    let wh = root.join("var/log/gitlab/gitlab-workhorse");
+    let sk = root.join("var/log/gitlab/sidekiq");
+    fs::create_dir_all(&wh).unwrap();
+    fs::create_dir_all(&sk).unwrap();
+    let mut lines = String::new();
+    for uri in [
+        "/version",
+        "/config",
+        "/text",
+        "/actuator/gateway/routes",
+        "/uploads/-/system/user/avatar/1/avatar.png",
+        "/acme-corp/secret-proj/-/merge_requests/7",
+    ] {
+        lines.push_str(&format!(
+            "{{\"level\":\"info\",\"method\":\"GET\",\"uri\":\"{uri}\",\"content_type\":\"text/html\",\"status\":404}}\n"
+        ));
+    }
+    fs::write(wh.join("current"), lines).unwrap();
+    fs::write(
+        sk.join("current"),
+        "{\"version\":\"17.1\",\"config\":\"default\",\"message\":\"routes ok for secret-proj, uploads text/html\"}\n",
+    )
+    .unwrap();
+
+    let apps = isolated_apps_dir();
+    let out_dir = dir.path().join("out");
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            root.to_str().unwrap(),
+            "--app",
+            "gitlab",
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_APPS_DIR", &apps)
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_NO_CONFIG", "1")
+        .env("HOME", dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let sidekiq = fs::read_to_string(out_dir.join("var/log/gitlab/sidekiq/current")).unwrap();
+    for kept in [
+        "\"version\":",
+        "\"config\":",
+        "routes ok",
+        "uploads",
+        "text/html",
+    ] {
+        assert!(sidekiq.contains(kept), "lost {kept:?}: {sidekiq}");
+    }
+    assert!(
+        !sidekiq.contains("secret-proj"),
+        "project name leaked: {sidekiq}"
+    );
+
+    let workhorse =
+        fs::read_to_string(out_dir.join("var/log/gitlab/gitlab-workhorse/current")).unwrap();
+    assert!(
+        workhorse.contains("/uploads/-/system/user/avatar/1/avatar.png"),
+        "{workhorse}"
+    );
+    assert!(workhorse.contains("text/html"), "{workhorse}");
+    assert!(!workhorse.contains("acme-corp"), "{workhorse}");
+
+    let discovered = fs::read_to_string(std::path::Path::new(&apps).join("gitlab/discovered.yaml"))
+        .unwrap_or_default();
+    for word in [
+        "version", "config", "text", "actuator", "gateway", "routes", "uploads",
+    ] {
+        assert!(
+            !discovered
+                .lines()
+                .any(|l| l.contains(&format!("\"{word}\""))
+                    || l.trim_end().ends_with(&format!(" {word}"))),
+            "{word} persisted: {discovered}"
+        );
+    }
+}

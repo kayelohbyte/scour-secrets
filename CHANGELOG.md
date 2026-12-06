@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   field-edit count, `mapped`), and `format_preserving_scanner` and
   `discovered_literals` take those `MappedValues` instead of a
   `StoreSnapshot`. `record_mapped` collects the values any work maps on
-  the current thread.
+  the current thread. `MappingStore::get_or_insert_unrecorded` maps a value
+  consistently without recording it (not iterated, seeded or persisted).
 
 - **MSRV raised to Rust 1.89** (from 1.86). This lets the MCP server build
   by default and lifts the version pins that held `json5` at 0.4, `jiter`
@@ -117,6 +118,18 @@ These are breaking: the old spellings are gone, with no alias.
 - **The sanitize-mode hook commits sanitized files.** It ran with
   `--output .`, which writes `*-sanitized` copies at the repo root, and
   then re-staged the untouched originals. It now uses `--in-place`.
+- **`--app gitlab` no longer learns common words as names.** Scanner
+  probes in the workhorse log (`/version`, `/config`, `/text`,
+  `/actuator/gateway/routes`) were read as group and project names,
+  replaced across the whole bundle (the `"version"` JSON key, `text/html`,
+  `etc/selinux/config`) and saved to `discovered.yaml`, so every later run
+  repeated it. A bare route like these is now replaced only where it
+  appears and never seeded or saved; names in strong shapes (`/-/` routes,
+  clone paths, `/groups/…`, `/users/…`, API IDs) are still scrubbed
+  everywhere. GitLab's reserved top-level names (`uploads`, `assets`,
+  `help`, …) are never treated as namespaces. Delete the values from an
+  existing `apps/gitlab/discovered.yaml` (or the file itself) to undo past
+  runs.
 - **Output no longer depends on the thread count.** Each structured file
   or archive entry adds its field values as literals for the rest of its
   content. It used to add every value the shared store gained while it
