@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **MSRV raised to Rust 1.89** (from 1.86). This lets the MCP server build
+  by default and lifts the version pins that held `json5` at 0.4, `jiter`
+  at 0.13 and rmcp's `uuid` below 1.27.
+
+### Removed
+
+- **The Deno MCP server (`scour-secrets-mcp`)** and its release artifacts.
+  Register `scour-secrets mcp` instead: same tools and environment
+  variables, minus `SCOUR_SECRETS_BIN` (the server runs its own binary).
+  The end-to-end MCP suite moved to `tests/mcp_e2e/` and drives the
+  built-in server.
+
+### Fixed
+
+- **Help texts:** the `encrypt`/`decrypt` examples passed a value to the
+  `--password` switch; `scan --report` and `scan --allow` described
+  behaviour the default mode does not have; `init-hook` named the wrong
+  settings directory.
+
 ### Added
 
 - **Gitleaks detector pack.** The built-in baseline now includes 218 rules
@@ -25,7 +46,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   of them (ASCII case-insensitive), as in gitleaks. The imported rules use
   their gitleaks keywords, which keeps loose alternatives (a bare 40-hex
   token, a 32-char alphanumeric next to a vendor name) off unrelated logs.
-
+- **Built-in MCP server: `scour-secrets mcp`.** The MCP server now ships
+  inside the `scour-secrets` binary (cargo feature `mcp`, on by default). It
+  is built on rmcp, the official Rust SDK, speaks protocol 2026-07-28
+  alongside older revisions, and serves the same tools, parameters and
+  guards as the old Deno server. New: read-only and destructive tool
+  annotations, `structuredContent` with `outputSchema`, the three LLM
+  templates as MCP prompts, and the crate version as the reported server
+  version. Over `--http`, 2026-07-28 clients are served statelessly and
+  older clients each get a session, so a client disconnecting no longer
+  stops the daemon, and requests from browsers (`Origin` header) are
+  refused.
 - **Fuzz leak oracle.** All eight fuzz targets now plant a canary secret in a
   matched field of an always-valid document built around the fuzzer bytes and
   crash if the canary survives into the output — fuzzing now exercises the

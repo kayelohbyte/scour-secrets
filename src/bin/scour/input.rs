@@ -173,7 +173,7 @@ pub(crate) fn default_archive_output(input: &Path, fmt: ArchiveFormat) -> PathBu
     input.with_file_name(format!("{base}.sanitized.{ext}"))
 }
 
-fn default_plain_output(input: &Path) -> PathBuf {
+pub(crate) fn default_plain_output(input: &Path) -> PathBuf {
     let name = input
         .file_name()
         .and_then(|n| n.to_str())
@@ -198,7 +198,7 @@ fn split_name_for_suffix(name: &str) -> (String, String) {
     (name.to_string(), String::new())
 }
 
-fn uniquify_output_path(path: PathBuf, used: &mut HashSet<PathBuf>) -> PathBuf {
+pub(crate) fn uniquify_output_path(path: PathBuf, used: &mut HashSet<PathBuf>) -> PathBuf {
     if !path.exists() && !used.contains(&path) {
         used.insert(path.clone());
         return path;

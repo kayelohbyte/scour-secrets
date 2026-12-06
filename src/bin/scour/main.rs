@@ -71,6 +71,8 @@ mod guided;
 mod hooks;
 mod input;
 mod llm_client;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod progress;
 mod run_header;
 mod sanitize;
@@ -130,6 +132,8 @@ fn run() -> Result<(), (String, i32)> {
         Some(SubCommand::ShowConfig) => return config::run_show_config(),
         Some(SubCommand::Scan(args)) => return commands::run_scan(args),
         Some(SubCommand::TestPattern(args)) => return commands::run_test_pattern(args),
+        #[cfg(feature = "mcp")]
+        Some(SubCommand::Mcp(args)) => return mcp::run_mcp(args),
         None => {}
     }
 

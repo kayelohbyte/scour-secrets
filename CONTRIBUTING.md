@@ -167,8 +167,8 @@ the corpus rules above. Please keep it to one bundle per PR.
 
 ## Minimum Supported Rust Version (MSRV)
 
-The MSRV is **Rust 1.86**, driven by the dependency tree (current
-`clap`/transitive crates) and enforced by the MSRV jobs in CI. Do not use
+The MSRV is **Rust 1.89**, driven by the dependency tree (`uuid` via
+`rmcp`, plus `jiter`, `sha2` and others at 1.88) and enforced by the MSRV jobs in CI. Do not use
 language features or library APIs that require a newer version without
 updating `rust-version` in `Cargo.toml`.
 

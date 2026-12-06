@@ -458,7 +458,7 @@ pub(crate) enum SubCommand {
     /// Argon2id (19 MiB memory, 2 passes).
     #[command(after_help = "\
 EXAMPLES:\n  \
-  scour-secrets encrypt secrets.json secrets.json.enc --password \"my-password\"\n  \
+  scour-secrets encrypt secrets.json secrets.json.enc --password  # prompts\n  \
   SCOUR_SECRETS_PASSWORD=hunter2 scour-secrets encrypt secrets.yaml secrets.yaml.enc\n  \
   scour-secrets encrypt secrets.toml secrets.toml.enc  # interactive prompt")]
     Encrypt(EncryptArgs),
@@ -468,7 +468,7 @@ EXAMPLES:\n  \
     /// Useful for editing secrets before re-encrypting.
     #[command(after_help = "\
 EXAMPLES:\n  \
-  scour-secrets decrypt secrets.json.enc secrets.json --password \"my-password\"\n  \
+  scour-secrets decrypt secrets.json.enc secrets.json --password  # prompts\n  \
   scour-secrets decrypt secrets.enc out.yaml --password-file /run/secrets/pw")]
     Decrypt(DecryptArgs),
 
@@ -552,7 +552,7 @@ EXAMPLES:\n  \
     /// hook for the current repository.
     ///
     /// The settings file is written to ~/.config/scour-secrets/settings.yaml
-    /// (or $XDG_CONFIG_HOME/scour/settings.yaml) and lets you set persistent
+    /// (or $XDG_CONFIG_HOME/scour-secrets/settings.yaml) and lets you set persistent
     /// flag defaults. The global secrets file is created automatically on the
     /// first plain `scour-secrets` run — no explicit setup needed.
     #[command(
@@ -599,6 +599,20 @@ EXAMPLES:\n  \
   scour-secrets test-pattern -s secrets.yaml --json 'value1' 'value2'"
     )]
     TestPattern(TestPatternArgs),
+
+    /// Run the MCP (Model Context Protocol) server.
+    ///
+    /// Serves over stdio by default, which is how MCP clients such as Claude
+    /// Code and Claude Desktop launch local servers. `--http` serves
+    /// Streamable HTTP on 127.0.0.1 instead, behind a bearer token.
+    #[cfg(feature = "mcp")]
+    #[command(after_help = "\
+EXAMPLES:\n  \
+  scour-secrets mcp                     # stdio (configure your MCP client to run this)\n  \
+  SCOUR_SECRETS_MCP_HTTP_TOKEN=... scour-secrets mcp --http        # http://127.0.0.1:6277/mcp\n  \
+  SCOUR_SECRETS_MCP_HTTP_TOKEN=... scour-secrets mcp --http 8080\n\n\
+See docs/mcp.md for the environment variables the server reads.")]
+    Mcp(McpArgs),
 }
 
 #[derive(Parser, Debug)]
@@ -674,6 +688,17 @@ fn parse_format(s: &str) -> Result<SecretsFormat, String> {
     }
 }
 
+/// Arguments for `scour-secrets mcp`.
+#[cfg(feature = "mcp")]
+#[derive(Parser, Debug)]
+pub(crate) struct McpArgs {
+    /// Serve Streamable HTTP on 127.0.0.1:PORT (default 6277) instead of
+    /// stdio. Requires SCOUR_SECRETS_MCP_HTTP_TOKEN; clients send it as
+    /// `Authorization: Bearer <token>`.
+    #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "6277")]
+    pub(crate) http: Option<u16>,
+}
+
 #[derive(Parser, Debug)]
 pub(crate) struct TemplateArgs {
     /// Preset to generate. Choices: balanced (default), aggressive, generic, web, k8s, database, aws.
@@ -735,7 +760,7 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_name = "APPS", value_delimiter = ',')]
     pub(crate) app: Vec<String>,
 
-    /// Allow values through unchanged. Supports * glob patterns. Repeatable.
+    /// Allow values through unchanged. Supports exact, glob (`*`), or `regex:` prefix. Repeatable.
     #[arg(long, value_name = "PATTERN")]
     pub(crate) allow: Vec<String>,
 
@@ -758,7 +783,7 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_name = "GLOB", num_args = 1)]
     pub(crate) include_path: Vec<String>,
 
-    /// Write a report to this path (or stderr when no path given).
+    /// Write a report to PATH (auto-derived when omitted). See --report-format.
     #[arg(short = 'r', long, value_name = "PATH")]
     pub(crate) report: Option<Option<PathBuf>>,
 
