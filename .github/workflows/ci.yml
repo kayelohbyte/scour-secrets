@@ -92,11 +92,12 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --no-default-features --features "${{ matrix.features }}" -- -D warnings
-      # Run the suite for the core library so feature-gated fallbacks (e.g. the
-      # processor registry without xml/csv) stay behaviorally correct, not just
-      # compilable.
+      # Run the library's own tests in the core build so feature-gated
+      # fallbacks (e.g. the processor registry without xml/csv) stay
+      # behaviorally correct, not just compilable. Only --lib: the integration
+      # tests run the scour-secrets binary, which needs the cli feature.
       - if: matrix.features == ''
-        run: cargo test --no-default-features
+        run: cargo test --no-default-features --lib
 
   test:
     name: Test (${{ matrix.os }})
