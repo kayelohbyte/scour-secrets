@@ -52,10 +52,10 @@ pub struct ContentPipeline<'a> {
     pub strict: bool,
 }
 
-impl ContentPipeline<'_> {
+impl<'a> ContentPipeline<'a> {
     /// The profile whose file-name glob matches `filename`, if any.
     #[must_use]
-    pub fn profile_for(&self, filename: &str) -> Option<&FileTypeProfile> {
+    pub fn profile_for(&self, filename: &str) -> Option<&'a FileTypeProfile> {
         self.profiles.iter().find(|p| p.matches_filename(filename))
     }
 
@@ -89,7 +89,11 @@ impl ContentPipeline<'_> {
             Ok(Some(result)) => return Ok(Some(result)),
             Ok(None) => {}
             Err(e) if self.strict => return Err(e),
-            Err(e) => warn!(error = %e, "structured edit pass failed, trying literal pass"),
+            Err(e) => warn!(
+                file = %filename,
+                error = %e,
+                "structured edit pass failed, trying literal pass"
+            ),
         }
         // Fall back to the literal structured pass (populates the store; the
         // format-preserving scanner then runs over the original bytes and
@@ -99,7 +103,11 @@ impl ContentPipeline<'_> {
             Ok(None) => Ok(None),
             Err(e) if self.strict => Err(e),
             Err(e) => {
-                warn!(error = %e, "structured processing failed, falling back to scanner");
+                warn!(
+                    file = %filename,
+                    error = %e,
+                    "structured processing failed, falling back to scanner"
+                );
                 Ok(None)
             }
         }
@@ -113,8 +121,17 @@ impl ContentPipeline<'_> {
     ///
     /// Scanner construction failures.
     pub fn format_preserving_scanner(&self, since: StoreSnapshot) -> Result<StreamScanner> {
-        let extra: Vec<ScanPattern> = self
-            .store
+        self.scanner
+            .for_structured_pass(self.discovered_literals(since))
+    }
+
+    /// A literal pattern for every value the store gained since `since` that
+    /// passes [`literal_seed_acceptable`]. Callers that cache the
+    /// no-extra-literal structured scanner use this to skip a rebuild when it
+    /// is empty.
+    #[must_use]
+    pub fn discovered_literals(&self, since: StoreSnapshot) -> Vec<ScanPattern> {
+        self.store
             .iter_since(since)
             .filter(|(_, original, _)| literal_seed_acceptable(original.as_str()))
             .filter_map(|(category, original, _)| {
@@ -130,8 +147,7 @@ impl ContentPipeline<'_> {
                     }
                 }
             })
-            .collect();
-        self.scanner.for_structured_pass(extra)
+            .collect()
     }
 
     /// Run the entropy step over sanitized `bytes`, returning the output and

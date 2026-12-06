@@ -5,11 +5,11 @@ use super::{
     nested_archive_format, read_bounded, strip_gz_suffix, ArchiveFormat, ArchiveProcessor,
     ArchiveProgress, ArchiveStats, CountingReader, CountingWriter, GZIP_MAGIC,
 };
-use crate::entropy::{entropy_scan_bytes, merge_entropy_counts};
 use crate::error::{Result, SanitizeError};
+use crate::pipeline::ContentPipeline;
 use crate::processor::limits::STRUCTURED_ENTRY_SIZE;
 use crate::processor::profile::FileTypeProfile;
-use crate::scanner::{ScanPattern, ScanStats};
+use crate::scanner::ScanStats;
 use std::io::{self, Read, Write};
 
 impl ArchiveProcessor {
@@ -20,12 +20,20 @@ impl ArchiveProcessor {
         bytes: Vec<u8>,
         scan_stats: &mut ScanStats,
     ) -> Result<Vec<u8>> {
-        if self.entropy_configs.is_empty() {
-            return Ok(bytes);
+        self.pipeline().apply_entropy(bytes, scan_stats)
+    }
+
+    /// The shared per-content pipeline over this processor's scanner,
+    /// processors, store, profiles and entropy configs.
+    pub(super) fn pipeline(&self) -> ContentPipeline<'_> {
+        ContentPipeline {
+            scanner: &self.scanner,
+            registry: &self.registry,
+            store: &self.store,
+            profiles: &self.profiles,
+            entropy_configs: &self.entropy_configs,
+            strict: self.strict,
         }
-        let (out, counts) = entropy_scan_bytes(&bytes, &self.entropy_configs, &self.store)?;
-        merge_entropy_counts(scan_stats, counts);
-        Ok(out)
     }
 
     pub(super) fn emit_entry_bytes(&self, name: &str, bytes: &[u8]) {
@@ -36,7 +44,7 @@ impl ArchiveProcessor {
 
     /// Find the first profile matching a filename.
     pub(super) fn find_profile(&self, filename: &str) -> Option<&FileTypeProfile> {
-        self.profiles.iter().find(|p| p.matches_filename(filename))
+        self.pipeline().profile_for(filename)
     }
 
     pub(super) fn emit_progress(
@@ -153,7 +161,8 @@ impl ArchiveProcessor {
         // Try structured processing first, but only if the entry is
         // within the size cap and --force-text is not set.
         // Oversized entries fall through to the streaming scanner (M-3 fix).
-        let within_size_cap = entry_size_hint.is_none_or(|sz| sz <= STRUCTURED_ENTRY_SIZE); // unknown size → allow (conservative)
+        // Unknown size → allow (conservative).
+        let within_size_cap = entry_size_hint.is_none_or(|sz| sz <= self.max_structured_size);
 
         if !self.force_text && within_size_cap {
             if let Some(profile) = self.find_profile(filename) {
@@ -165,27 +174,14 @@ impl ArchiveProcessor {
 
                 stats.total_input_bytes += content.len() as u64;
 
-                // A parse error (e.g. binary content with a .yaml extension, like
-                // macOS resource-fork ._* files) falls through to the scanner
-                // rather than failing the whole archive.
-                // A parse error or heuristic rejection falls through to the scanner below.
+                // A parse error (e.g. binary content with a .yaml extension,
+                // like macOS resource-fork ._* files) warns and falls through to
+                // the scanner below, or fails the archive when strict.
+                let pipeline = self.pipeline();
                 let pre_snapshot = self.store.snapshot();
-                // Prefer span-based edit mode (field values replaced in place —
-                // exact, format-preserving, leak-free even for escaped values).
-                // Fall back to the literal structured pass, whose re-serialized
-                // output is discarded; either way the store is populated.
-                let structured_base: Option<Vec<u8>> =
-                    match self
-                        .registry
-                        .process_to_edits(&content, profile, &self.store)
-                    {
-                        Ok(Some((edited, _count))) => Some(edited),
-                        Ok(None) => match self.registry.process(&content, profile, &self.store) {
-                            Ok(Some(_)) => Some(content.clone()),
-                            _ => None,
-                        },
-                        Err(_) => None,
-                    };
+                let structured_base = pipeline
+                    .structured_base(&content, filename)?
+                    .map(|(bytes, _edits)| bytes);
                 if let Some(base) = structured_base {
                     // Run the format-preserving scanner over the structured-redacted
                     // bytes to catch the same values in comments / unstructured
@@ -196,19 +192,7 @@ impl ArchiveProcessor {
                     // common case in the CLI, where the augmented scanner already
                     // holds every literal — a cached scanner is reused to avoid
                     // rebuilding the automaton per entry.
-                    let extra: Vec<ScanPattern> = self
-                        .store
-                        .iter_since(pre_snapshot)
-                        .filter(|(_, original, _)| {
-                            crate::scanner::literal_seed_acceptable(original.as_str())
-                        })
-                        .filter_map(|(category, original, _)| {
-                            // Label by category, never the value (labels surface
-                            // in report/findings/summary output — no secrets).
-                            let label = format!("field:{category}");
-                            ScanPattern::from_literal(original.as_str(), category, label).ok()
-                        })
-                        .collect();
+                    let extra = pipeline.discovered_literals(pre_snapshot);
                     let (output, mut scan_stats) = if extra.is_empty() {
                         self.structured_pass_scanner()?.scan_bytes(&base)?
                     } else {

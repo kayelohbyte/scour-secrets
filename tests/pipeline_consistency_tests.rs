@@ -153,3 +153,44 @@ fn run_wide_seeding_skips_four_digit_values() {
     assert!(log.contains("listening on 8080"), "port rewritten: {log}");
     assert!(!log.contains(CANARY), "discovered value leaked: {log}");
 }
+
+// ---------------------------------------------------------------------------
+// Archive entries
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "archive")]
+mod archive {
+    use super::*;
+
+    pub(super) fn tar_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut buf);
+            for (name, data) in entries {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_mtime(1_700_000_000);
+                hdr.set_cksum();
+                builder.append_data(&mut hdr, *name, *data).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn malformed_archive_entry_warns_with_entry_name_only() {
+        let ws = Workspace::new();
+        let tar = tar_bytes(&[("conf/bad.yaml", malformed_yaml().as_bytes())]);
+        fs::write(ws.path("bundle.tar"), tar).unwrap();
+        let out = ws.run(&["bundle.tar"], &[]);
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
+        let err = stderr(&out);
+        assert!(
+            err.contains("falling back to scanner") && err.contains("conf/bad.yaml"),
+            "warning naming the entry expected: {err}"
+        );
+        assert!(!err.contains(CANARY), "warning must not echo values: {err}");
+    }
+}

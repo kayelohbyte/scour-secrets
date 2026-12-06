@@ -321,6 +321,13 @@ pub struct ArchiveProcessor {
     /// scanner with structure-corrupting key/value patterns stripped. Built
     /// once on first use and reused across entries (and threads).
     structured_scanner: OnceLock<Arc<StreamScanner>>,
+    /// Fail the archive on a structured-processing error instead of warning
+    /// and falling back to the plain scanner. Default: false.
+    strict: bool,
+    /// Largest entry (by size hint) given to a structured processor; larger
+    /// entries stream through the scanner. Default:
+    /// [`STRUCTURED_ENTRY_SIZE`](crate::processor::limits::STRUCTURED_ENTRY_SIZE).
+    max_structured_size: u64,
 }
 
 impl ArchiveProcessor {

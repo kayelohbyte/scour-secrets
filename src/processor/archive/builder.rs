@@ -4,7 +4,7 @@ use super::{ArchiveFilter, ArchiveProcessor, ArchiveProgressCallback, EntryCallb
 use crate::entropy::EntropyConfig;
 use crate::error::Result;
 use crate::processor::limits::{
-    DEFAULT_ARCHIVE_DEPTH, MAX_ARCHIVE_DEPTH, PARALLEL_ENTRY_THRESHOLD,
+    DEFAULT_ARCHIVE_DEPTH, MAX_ARCHIVE_DEPTH, PARALLEL_ENTRY_THRESHOLD, STRUCTURED_ENTRY_SIZE,
 };
 use crate::processor::profile::FileTypeProfile;
 use crate::processor::registry::ProcessorRegistry;
@@ -40,6 +40,8 @@ impl ArchiveProcessor {
             entry_callback: None,
             entropy_configs: Vec::new(),
             structured_scanner: OnceLock::new(),
+            strict: false,
+            max_structured_size: STRUCTURED_ENTRY_SIZE,
         }
     }
 
@@ -126,6 +128,24 @@ impl ArchiveProcessor {
     #[must_use]
     pub fn with_entropy_configs(mut self, configs: Vec<EntropyConfig>) -> Self {
         self.entropy_configs = configs;
+        self
+    }
+
+    /// Fail on the first structured-processing error in an entry (a
+    /// profile-matched entry that does not parse) instead of logging a
+    /// warning and sanitizing it with the plain scanner.
+    #[must_use]
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Largest entry, in bytes, handed to a structured processor. Larger
+    /// entries stream through the scanner. Values above the
+    /// 256 MiB in-memory cap are clamped to it.
+    #[must_use]
+    pub fn with_max_structured_size(mut self, bytes: u64) -> Self {
+        self.max_structured_size = bytes.min(STRUCTURED_ENTRY_SIZE);
         self
     }
 }
