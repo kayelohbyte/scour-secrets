@@ -458,7 +458,7 @@ pub(crate) enum SubCommand {
     /// Argon2id (19 MiB memory, 2 passes).
     #[command(after_help = "\
 EXAMPLES:\n  \
-  scour-secrets encrypt secrets.json secrets.json.enc --password \"my-password\"\n  \
+  scour-secrets encrypt secrets.json secrets.json.enc --password  # prompts\n  \
   SCOUR_SECRETS_PASSWORD=hunter2 scour-secrets encrypt secrets.yaml secrets.yaml.enc\n  \
   scour-secrets encrypt secrets.toml secrets.toml.enc  # interactive prompt")]
     Encrypt(EncryptArgs),
@@ -468,7 +468,7 @@ EXAMPLES:\n  \
     /// Useful for editing secrets before re-encrypting.
     #[command(after_help = "\
 EXAMPLES:\n  \
-  scour-secrets decrypt secrets.json.enc secrets.json --password \"my-password\"\n  \
+  scour-secrets decrypt secrets.json.enc secrets.json --password  # prompts\n  \
   scour-secrets decrypt secrets.enc out.yaml --password-file /run/secrets/pw")]
     Decrypt(DecryptArgs),
 
@@ -552,7 +552,7 @@ EXAMPLES:\n  \
     /// hook for the current repository.
     ///
     /// The settings file is written to ~/.config/scour-secrets/settings.yaml
-    /// (or $XDG_CONFIG_HOME/scour/settings.yaml) and lets you set persistent
+    /// (or $XDG_CONFIG_HOME/scour-secrets/settings.yaml) and lets you set persistent
     /// flag defaults. The global secrets file is created automatically on the
     /// first plain `scour-secrets` run — no explicit setup needed.
     #[command(
@@ -760,7 +760,7 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_name = "APPS", value_delimiter = ',')]
     pub(crate) app: Vec<String>,
 
-    /// Allow values through unchanged. Supports * glob patterns. Repeatable.
+    /// Allow values through unchanged. Supports exact, glob (`*`), or `regex:` prefix. Repeatable.
     #[arg(long, value_name = "PATTERN")]
     pub(crate) allow: Vec<String>,
 
@@ -783,7 +783,7 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_name = "GLOB", num_args = 1)]
     pub(crate) include_path: Vec<String>,
 
-    /// Write a report to this path (or stderr when no path given).
+    /// Write a report to PATH (auto-derived when omitted). See --report-format.
     #[arg(short = 'r', long, value_name = "PATH")]
     pub(crate) report: Option<Option<PathBuf>>,
 
