@@ -540,6 +540,77 @@ impl FileTypeProfile {
         self.exclude.push(pat.into());
         self
     }
+
+    /// The profiles that parse JSON, YAML, TOML and env content that no
+    /// configured profile claims, carrying `signals` as their field-name
+    /// signals.
+    ///
+    /// Parsing such content lets the key-name check run on it and makes a
+    /// parse failure visible to strict mode. The structured pass turns off
+    /// the scanner's key-value patterns (`password=…`, `api_key=…`), which
+    /// would otherwise rewrite keys, so these profiles carry the same keys as
+    /// field rules with the same minimum lengths:
+    ///
+    /// - keys ending in `password`, `passwd` or `pwd`, values of 6 bytes or
+    ///   more, category `custom:password`;
+    /// - keys ending in `api_key`, `client_secret`, `secret_access_key` and
+    ///   the other credential names, values of 16 bytes or more, category
+    ///   `auth_token`.
+    ///
+    /// Key matching is case-insensitive. Use these as the pipeline's
+    /// fallback profiles (see `ContentPipeline::fallback_profiles`), never as
+    /// configured profiles: values they find belong to their own content
+    /// only.
+    #[must_use]
+    pub fn builtin_fallbacks(signals: &[FieldNameSignal]) -> Vec<Self> {
+        const PASSWORD_KEYS: &[&str] = &["password", "passwd", "pwd"];
+        const CREDENTIAL_KEYS: &[&str] = &[
+            "api_key",
+            "api_secret",
+            "access_token",
+            "client_secret",
+            "private_key",
+            "secret_key",
+            "secret_access_key",
+            "access_key",
+            "accesskey",
+            "secretkey",
+            "account_key",
+            "accountkey",
+            "auth_key",
+            "signing_key",
+            "jwt_secret",
+            "jwt_key",
+        ];
+        let rule = |key: &str, category: Category, min: usize| {
+            FieldRule::new(format!("*{key}"))
+                .with_category(category)
+                .with_min_length(min)
+        };
+        let fields: Vec<FieldRule> = PASSWORD_KEYS
+            .iter()
+            .map(|k| rule(k, Category::Custom("password".into()), 6))
+            .chain(
+                CREDENTIAL_KEYS
+                    .iter()
+                    .map(|k| rule(k, Category::AuthToken, 16)),
+            )
+            .collect();
+        let profile = |processor: &str, extensions: &[&str]| {
+            let mut p = Self::new(processor, fields.clone());
+            p.extensions = extensions.iter().map(|e| (*e).to_string()).collect();
+            p.field_name_signals = signals.to_vec();
+            p
+        };
+        vec![
+            profile("json", &[".json"]),
+            profile("yaml", &[".yaml", ".yml"]),
+            profile("toml", &[".toml"]),
+            profile("env", &[".env"]),
+            // `.env.local`, `.env.production`: no extension to match on.
+            profile("env", &[""]).with_include(".env.*"),
+        ]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -646,6 +717,46 @@ mod tests {
             assert_eq!(got, *expected, "deserializing {s}");
             let serialized = serde_json::to_string(&got).unwrap();
             assert_eq!(serialized, json, "serializing {s}");
+        }
+    }
+
+    // ---- builtin_fallbacks ----
+
+    #[test]
+    fn builtin_fallbacks_claim_json_yaml_toml_and_env_names() {
+        let profiles = FileTypeProfile::builtin_fallbacks(&[]);
+        let processor_for = |name: &str| {
+            profiles
+                .iter()
+                .find(|p| p.matches_filename(name))
+                .map(|p| p.processor.as_str())
+        };
+        assert_eq!(processor_for("a/config.json"), Some("json"));
+        assert_eq!(processor_for("values.yaml"), Some("yaml"));
+        assert_eq!(processor_for("ci.yml"), Some("yaml"));
+        assert_eq!(processor_for("Cargo.toml"), Some("toml"));
+        assert_eq!(processor_for("stdin.env"), Some("env"));
+        assert_eq!(processor_for("app/.env"), Some("env"));
+        assert_eq!(processor_for("app/.env.production"), Some("env"));
+        for other in ["app.log", "x.env.bak", ".envrc", "data.xml", "a.ini"] {
+            assert_eq!(processor_for(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn builtin_fallbacks_carry_the_signals_and_key_value_rules() {
+        let signal = FieldNameSignal::new("token", Category::AuthToken, None, 3.5).unwrap();
+        let profiles = FileTypeProfile::builtin_fallbacks(std::slice::from_ref(&signal));
+        for p in &profiles {
+            assert_eq!(p.field_name_signals.len(), 1);
+            let rule = |pat: &str| p.fields.iter().find(|r| r.pattern == pat).unwrap();
+            assert_eq!(rule("*password").min_length, Some(6));
+            assert_eq!(
+                rule("*password").category,
+                Some(Category::Custom("password".into()))
+            );
+            assert_eq!(rule("*secret_access_key").min_length, Some(16));
+            assert_eq!(rule("*api_key").category, Some(Category::AuthToken));
         }
     }
 }

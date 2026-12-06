@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `StoreSnapshot`. `record_mapped` collects the values any work maps on
   the current thread. `MappingStore::get_or_insert_unrecorded` maps a value
   consistently without recording it (not iterated, seeded or persisted).
+  `ContentPipeline` has a new `fallback_profiles` field (with
+  `output_profile_for`), and `ArchiveProcessor::with_fallback_profiles`
+  sets it for archive entries; `FileTypeProfile::builtin_fallbacks` builds
+  the JSON/YAML/TOML/env profiles the CLI uses.
 
 - **MSRV raised to Rust 1.89** (from 1.86). This lets the MCP server build
   by default and lifts the version pins that held `json5` at 0.4, `jiter`
@@ -130,6 +134,19 @@ These are breaking: the old spellings are gone, with no alias.
   `help`, …) are never treated as namespaces. Delete the values from an
   existing `apps/gitlab/discovered.yaml` (or the file itself) to undo past
   runs.
+- **The key-name check runs without a profile.** JSON, YAML, TOML and env
+  files (and archive entries and stdin of those formats) are now parsed
+  even when no profile matches them, so a high-entropy value under
+  `token`, `secret`, `api_key` and the like is replaced, as the docs
+  said. Before, the check only ran on profile-matched files, and
+  `{"token": "<random 40 chars>"}` passed through untouched. The
+  `password=`/`api_key=` scanner patterns keep their coverage as field
+  rules. Values found this way stay local to their file: no run-wide
+  discovery, no write-back. `--no-field-signal` turns the check off;
+  `--force-text` skips parsing.
+- **`--strict` stops on JSON/YAML/TOML/env that does not parse**, with or
+  without a profile (exit 1, nothing written). It used to scan such a file
+  as text and exit 0 unless a profile matched it.
 - **Output no longer depends on the thread count.** Each structured file
   or archive entry adds its field values as literals for the rest of its
   content. It used to add every value the shared store gained while it

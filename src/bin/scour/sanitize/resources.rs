@@ -9,7 +9,7 @@ struct LoadedSecrets {
     entropy_configs: Vec<EntropyConfig>,
     raw_bytes: Zeroizing<Vec<u8>>,
     /// Decrypted plaintext for encrypted secrets files; `None` for plaintext files.
-    /// Stored here so `apply_field_name_signals` can reuse it without a second
+    /// Stored here so `active_field_name_signals` can reuse it without a second
     /// Argon2id+AES-GCM round.
     plaintext_bytes: Option<Zeroizing<Vec<u8>>>,
     /// Whether the file on disk was AES-256-GCM encrypted. The structured
@@ -179,13 +179,14 @@ fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i3
     }))
 }
 
-fn apply_field_name_signals(
+/// The run's field-name signals: the built-in ones plus any `kind:
+/// field-name` entries in the secrets file. Empty with `--no-field-signal`.
+fn active_field_name_signals(
     cli: &Cli,
-    profiles: &mut [FileTypeProfile],
     loaded_secrets: Option<&LoadedSecrets>,
-) {
-    if cli.no_field_signal || profiles.is_empty() {
-        return;
+) -> Vec<scour_secrets::FieldNameSignal> {
+    if cli.no_field_signal {
+        return Vec::new();
     }
 
     let mut active_signals = builtin_field_name_signals();
@@ -206,15 +207,11 @@ fn apply_field_name_signals(
             active_signals.extend(user_signals);
         }
     }
-
-    let signal_count = active_signals.len();
-    for profile in profiles.iter_mut() {
-        profile.field_name_signals = active_signals.clone();
-    }
     info!(
-        signals = signal_count,
+        signals = active_signals.len(),
         "field-name signals active (disable with --no-field-signal)"
     );
+    active_signals
 }
 
 pub(super) struct RunResources {
@@ -222,6 +219,9 @@ pub(super) struct RunResources {
     pub(super) store: Arc<MappingStore>,
     pub(super) registry: Arc<ProcessorRegistry>,
     pub(super) profiles: Vec<scour_secrets::FileTypeProfile>,
+    /// Profiles for JSON/YAML/TOML/env content no configured profile
+    /// matches: output only, never discovery or write-back.
+    pub(super) fallback_profiles: Vec<scour_secrets::FileTypeProfile>,
     pub(super) entropy_configs: Arc<Vec<EntropyConfig>>,
     pub(super) entropy_histogram_acc: Option<Arc<Mutex<Vec<EntropyBuckets>>>>,
     pub(super) base_patterns: Vec<ScanPattern>,
@@ -458,7 +458,11 @@ pub(super) fn load_run_resources(
         merged
     };
 
-    apply_field_name_signals(cli, &mut profiles, loaded_secrets.as_ref());
+    let signals = active_field_name_signals(cli, loaded_secrets.as_ref());
+    for profile in &mut profiles {
+        profile.field_name_signals.clone_from(&signals);
+    }
+    let fallback_profiles = scour_secrets::FileTypeProfile::builtin_fallbacks(&signals);
 
     if !profiles.is_empty() {
         info!(count = profiles.len(), "loaded field-path profiles");
@@ -488,6 +492,7 @@ pub(super) fn load_run_resources(
         store,
         registry,
         profiles,
+        fallback_profiles,
         entropy_configs,
         entropy_histogram_acc,
         base_patterns,

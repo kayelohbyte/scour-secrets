@@ -62,6 +62,19 @@ Comments, indentation, blank lines, and unmatched fields are preserved exactly. 
 
 ---
 
+## Without a Profile
+
+JSON, YAML, TOML and env files (`.json`, `.yaml`, `.yml`, `.toml`, `.env`, `.env.*`, and stdin read with `-f json|yaml|toml|env`) are parsed even when no profile matches them. The same holds for archive entries. Two things follow:
+
+- **Key-name check.** A value under a key such as `password`, `secret`, `token`, `api_key` or `credential` is replaced when its Shannon entropy reaches the key's threshold (3.0 bits/char for strong keywords, 3.5 for ambiguous ones). Turn this off with `--no-field-signal`.
+- **Strict mode.** With `--strict`, a file that does not parse stops the run (exit 1, nothing written), just as a profile-matched file does. Without `--strict` it warns and is scanned as text.
+
+The streaming scanner's `password=…` and `api_key=…` patterns stand down inside a parsed file, because they would rewrite the key. Parsing keeps the same coverage as field rules: keys ending in `password`, `passwd` or `pwd` with values of 6 bytes or more, and keys ending in `api_key`, `client_secret`, `secret_access_key` and the other credential names with values of 16 bytes or more.
+
+Values found this way apply to their own file only. They are not discovered run-wide and never written back to the secrets file; that needs a profile. A configured or app-bundle profile that matches a file always takes precedence. `--force-text` skips parsing altogether. Other formats (XML, CSV, INI, `.conf`) are parsed only when a profile matches them.
+
+---
+
 ## How the Two-Pass Pipeline Works
 
 When `--profile` is supplied, every input goes through two passes:
@@ -104,7 +117,7 @@ When mixing stdin, profile-matched files, archives, and plain files in a single 
 **Without `--profile`:**
 
 1. Stdin (immediately, using base scanner)
-2. All file targets in parallel (Phase 2 only)
+2. All file targets in parallel (Phase 2 only; JSON, YAML, TOML and env files are still parsed — see [Without a Profile](#without-a-profile))
 
 **With `--profile`:**
 

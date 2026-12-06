@@ -86,6 +86,11 @@ pub struct ContentPipeline<'a> {
     pub store: &'a Arc<MappingStore>,
     /// File-type profiles that select a structured processor by file name.
     pub profiles: &'a [FileTypeProfile],
+    /// Profiles the output pass falls back to when none of
+    /// [`profiles`](Self::profiles) matches, typically
+    /// [`FileTypeProfile::builtin_fallbacks`]. Discovery never uses them:
+    /// the values a fallback profile maps belong to its own content.
+    pub fallback_profiles: &'a [FileTypeProfile],
     /// Entropy-detection configs; empty disables the entropy step.
     pub entropy_configs: &'a [EntropyConfig],
     /// Stop at the first structured-processing error instead of warning and
@@ -100,6 +105,17 @@ impl<'a> ContentPipeline<'a> {
         self.profiles.iter().find(|p| p.matches_filename(filename))
     }
 
+    /// The profile the output pass uses for `filename`: the matching
+    /// configured profile, else the matching fallback profile.
+    #[must_use]
+    pub fn output_profile_for(&self, filename: &str) -> Option<&'a FileTypeProfile> {
+        self.profile_for(filename).or_else(|| {
+            self.fallback_profiles
+                .iter()
+                .find(|p| p.matches_filename(filename))
+        })
+    }
+
     /// Run the structured pass over `content`.
     ///
     /// Returns the bytes the format-preserving scanner should run over,
@@ -111,7 +127,8 @@ impl<'a> ContentPipeline<'a> {
     ///   otherwise. Every field value is already replaced in these bytes,
     ///   whatever its length; the scanner only adds the same values where
     ///   they recur outside their fields;
-    /// - `None` when no profile matches, the processor declines, or (without
+    /// - `None` when no profile matches (configured or
+    ///   [fallback](Self::fallback_profiles)), the processor declines, or (without
     ///   [`strict`](Self::strict)) processing fails. The caller then
     ///   uses the plain scanner over the original bytes.
     ///
@@ -123,7 +140,10 @@ impl<'a> ContentPipeline<'a> {
         content: &[u8],
         filename: &str,
     ) -> Result<Option<StructuredOutput>> {
-        Ok(match self.structured_pass(content, filename)? {
+        let Some(profile) = self.output_profile_for(filename) else {
+            return Ok(None);
+        };
+        Ok(match self.structured_pass(content, filename, profile)? {
             StructuredPass::Redacted(output) => Some(output),
             StructuredPass::None => None,
         })
@@ -132,6 +152,7 @@ impl<'a> ContentPipeline<'a> {
     /// Discovery: run the structured pass over `content` only for its side
     /// effect of recording field values in the store, so a later scanner can
     /// redact them everywhere. Returns whether the structured pass applied.
+    /// Only configured profiles discover; fallback profiles do not.
     ///
     /// Uses exactly the logic of [`structured_base`](Self::structured_base)
     /// (edit pass first, then the processor's own output), so discovery and
@@ -141,16 +162,21 @@ impl<'a> ContentPipeline<'a> {
     ///
     /// With [`strict`](Self::strict), the processor's error.
     pub fn discover(&self, content: &[u8], filename: &str) -> Result<bool> {
+        let Some(profile) = self.profile_for(filename) else {
+            return Ok(false);
+        };
         Ok(!matches!(
-            self.structured_pass(content, filename)?,
+            self.structured_pass(content, filename, profile)?,
             StructuredPass::None
         ))
     }
 
-    fn structured_pass(&self, content: &[u8], filename: &str) -> Result<StructuredPass> {
-        let Some(profile) = self.profile_for(filename) else {
-            return Ok(StructuredPass::None);
-        };
+    fn structured_pass(
+        &self,
+        content: &[u8],
+        filename: &str,
+        profile: &FileTypeProfile,
+    ) -> Result<StructuredPass> {
         // Prefer span-based edit mode: exact, format-preserving, leak-free.
         let (edits, mapped) =
             record_mapped(|| self.registry.process_to_edits(content, profile, self.store));

@@ -32,6 +32,7 @@ impl ArchiveProcessor {
             scanner,
             store,
             profiles,
+            fallback_profiles: Vec::new(),
             max_depth: DEFAULT_ARCHIVE_DEPTH,
             progress_callback: None,
             parallel_threshold: PARALLEL_ENTRY_THRESHOLD,
@@ -61,6 +62,15 @@ impl ArchiveProcessor {
             .structured_scanner
             .get()
             .expect("structured scanner was just set"))
+    }
+
+    /// Profiles for entries that no configured profile matches, typically
+    /// [`FileTypeProfile::builtin_fallbacks`]. They shape only the output of
+    /// such entries; discovery uses the configured profiles alone.
+    #[must_use]
+    pub fn with_fallback_profiles(mut self, profiles: Vec<FileTypeProfile>) -> Self {
+        self.fallback_profiles = profiles;
+        self
     }
 
     /// Override the maximum nesting depth for recursive archive

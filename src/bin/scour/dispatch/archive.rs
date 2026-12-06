@@ -42,6 +42,7 @@ impl FileProcessor<'_> {
                 Arc::clone(fp.store),
                 fp.profiles.to_vec(),
             )
+            .with_fallback_profiles(fp.fallback_profiles.to_vec())
             .with_max_depth(cli.max_archive_depth)
             .with_force_text(cli.force_text)
             .with_strict(cli.strict)

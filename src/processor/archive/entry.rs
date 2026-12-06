@@ -34,6 +34,7 @@ impl ArchiveProcessor {
             registry: &self.registry,
             store: &self.store,
             profiles: &self.profiles,
+            fallback_profiles: &self.fallback_profiles,
             entropy_configs: &self.entropy_configs,
             strict: self.strict,
         }
@@ -45,9 +46,10 @@ impl ArchiveProcessor {
         }
     }
 
-    /// Find the first profile matching a filename.
+    /// The profile an entry's output uses: the first configured profile
+    /// matching `filename`, else the first matching fallback profile.
     pub(super) fn find_profile(&self, filename: &str) -> Option<&FileTypeProfile> {
-        self.pipeline().profile_for(filename)
+        self.pipeline().output_profile_for(filename)
     }
 
     pub(super) fn emit_progress(
@@ -195,7 +197,12 @@ impl ArchiveProcessor {
                 // like macOS resource-fork ._* files) warns and falls through to
                 // the scanner below, or fails the archive when strict.
                 let pipeline = self.pipeline();
-                let structured_base = pipeline.structured_base(&content, filename)?;
+                let structured_base =
+                    pipeline.structured_base(&content, filename).map_err(|e| {
+                        SanitizeError::ArchiveError(format!(
+                            "structured processing failed for entry '{filename}': {e}"
+                        ))
+                    })?;
                 if let Some(crate::pipeline::StructuredOutput {
                     bytes: base,
                     field_edits,

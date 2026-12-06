@@ -42,6 +42,8 @@ pub(crate) struct FileProcessor<'a> {
     pub(crate) registry: &'a Arc<ProcessorRegistry>,
     pub(crate) store: &'a Arc<MappingStore>,
     pub(crate) profiles: &'a [FileTypeProfile],
+    /// See `ContentPipeline::fallback_profiles`.
+    pub(crate) fallback_profiles: &'a [FileTypeProfile],
     pub(crate) report_builder: Option<&'a ReportBuilder>,
     pub(crate) progress: Option<&'a SharedProgressReporter>,
     pub(crate) llm_collector: Option<&'a LlmCollector>,
@@ -79,6 +81,7 @@ impl<'a> FileProcessor<'a> {
             registry: self.registry,
             store: self.store,
             profiles: self.profiles,
+            fallback_profiles: self.fallback_profiles,
             entropy_configs: self.entropy_configs.as_slice(),
             strict: self.cli.strict,
         }

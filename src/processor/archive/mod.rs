@@ -294,6 +294,9 @@ pub struct ArchiveProcessor {
     store: Arc<MappingStore>,
     /// File-type profiles for structured processor matching.
     profiles: Vec<FileTypeProfile>,
+    /// Profiles for entries no configured profile matches; output only,
+    /// never discovery. See `ContentPipeline::fallback_profiles`.
+    fallback_profiles: Vec<FileTypeProfile>,
     /// Maximum nesting depth for recursive archive processing.
     max_depth: u32,
     /// Optional callback for per-entry progress updates.
