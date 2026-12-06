@@ -288,7 +288,7 @@ impl FileProcessor<'_> {
                 .map_err(|e| format!("structured pass 1 failed for {}: {e}", input.display()))?;
         }
         let per_file_scanner = Arc::new(
-            build_format_preserving_scanner(fp.scanner, fp.store, store_snapshot)
+            build_format_preserving_scanner(&fp, store_snapshot)
                 .map_err(|e| format!("failed to build per-file scanner: {e}"))?,
         );
         let ext = filename.rsplit('.').next().unwrap_or("unknown");
@@ -512,14 +512,13 @@ impl FileProcessor<'_> {
         with_progress_scope(fp.progress, &label, move |_| {
             // Prefer span-based edit mode (exact, format-preserving, leak-free);
             // fall back to the literal structured pass, then to the plain scanner.
-            let structured_base = structured_base_bytes(&input_bytes, filename, &fp, cli.strict)?;
+            let structured_base = structured_base_bytes(&input_bytes, filename, &fp)?;
 
             let (output_bytes, method, fallback_stats, field_edits) = match structured_base {
                 Some((base, edit_count)) => {
                     let ext = filename.rsplit('.').next().unwrap_or("unknown");
-                    let per_file_scanner =
-                        build_format_preserving_scanner(fp.scanner, fp.store, store_snapshot)
-                            .map_err(|e| format!("failed to build per-file scanner: {e}"))?;
+                    let per_file_scanner = build_format_preserving_scanner(&fp, store_snapshot)
+                        .map_err(|e| format!("failed to build per-file scanner: {e}"))?;
                     // Scan the structured-redacted bytes for cross-occurrence
                     // (values in comments / unstructured regions) and base patterns.
                     let (scanned_bytes, scan_stats) = scanner_fallback(&per_file_scanner, &base)?;

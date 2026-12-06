@@ -11,9 +11,9 @@ use scour_secrets::secrets::{
 };
 use scour_secrets::{
     atomic_write, atomic_write_private, extract_context, extract_context_reader, ArchiveFilter,
-    ArchiveFormat, ArchiveProcessor, ArchiveProgress, AtomicFileWriter, EntryCallback, FileReport,
-    FileTypeProfile, LlmEntry, LogContextConfig, LogContextResult, MappingStore, Processor,
-    ProcessorRegistry, ReportBuilder, ScanPattern, ScanStats, StreamScanner,
+    ArchiveFormat, ArchiveProcessor, ArchiveProgress, AtomicFileWriter, ContentPipeline,
+    EntryCallback, FileReport, FileTypeProfile, LlmEntry, LogContextConfig, LogContextResult,
+    MappingStore, Processor, ProcessorRegistry, ReportBuilder, ScanStats, StreamScanner,
 };
 use zeroize::Zeroizing;
 
@@ -60,6 +60,20 @@ pub(crate) struct FileProcessor<'a> {
 
 use scour_secrets::entropy::merge_entropy_counts;
 
+impl<'a> FileProcessor<'a> {
+    /// The shared per-content pipeline for this run.
+    pub(crate) fn pipeline(&self) -> ContentPipeline<'a> {
+        ContentPipeline {
+            scanner: self.scanner,
+            registry: self.registry,
+            store: self.store,
+            profiles: self.profiles,
+            entropy_configs: self.entropy_configs.as_slice(),
+            strict: self.cli.strict,
+        }
+    }
+}
+
 /// Run entropy scanning on `bytes` in-place, merging label counts into `stats`.
 /// Returns the (potentially modified) bytes; does nothing when entropy configs
 /// is empty, which is the common case.
@@ -68,13 +82,9 @@ fn apply_entropy_inplace(
     stats: &mut ScanStats,
     fp: FileProcessor<'_>,
 ) -> Result<Vec<u8>, String> {
-    if fp.entropy_configs.is_empty() {
-        return Ok(bytes);
-    }
-    let (out, lc) = entropy_scan_bytes(&bytes, fp.entropy_configs, fp.store)
-        .map_err(|e| format!("entropy pass failed: {e}"))?;
-    merge_entropy_counts(stats, lc);
-    Ok(out)
+    fp.pipeline()
+        .apply_entropy(bytes, stats)
+        .map_err(|e| format!("entropy pass failed: {e}"))
 }
 
 /// Complete a buffered scan: record the result to the report, run
@@ -373,67 +383,23 @@ fn try_structured_edits(
     }
 }
 
-/// Compute the bytes the format-preserving scanner should run over for a
-/// structured file, paired with the number of in-place field edits made (so the
-/// caller can count profile-field redactions in the run summary). Returns:
-///
-/// - edit-applied bytes with the edit count, when the processor supports span edits;
-/// - the original bytes with a zero count, when only the literal structured pass
-///   applies (the store still gets populated and those values are counted later
-///   by the scanner);
-/// - `None` when no structured processing happened (caller uses the plain
-///   scanner over the originals).
+/// The structured pass for one buffered input, through the shared pipeline.
+/// See [`ContentPipeline::structured_base`].
 pub(crate) fn structured_base_bytes(
     input_bytes: &[u8],
     filename: &str,
     fp: &FileProcessor,
-    strict: bool,
 ) -> Result<Option<(Vec<u8>, usize)>, String> {
-    // Prefer span-based edit mode: exact, format-preserving, leak-free.
-    match try_structured_edits(input_bytes, filename, fp.registry, fp.store, fp.profiles) {
-        Some(Ok((edited, count))) => return Ok(Some((edited, count))),
-        Some(Err(e)) if strict => return Err(format!("structured processing failed: {e}")),
-        Some(Err(e)) => warn!(error = %e, "structured edit pass failed, trying literal pass"),
-        None => {}
-    }
-    // Fall back to the literal structured pass (populates the store; the
-    // format-preserving scanner then runs over the original bytes and counts the
-    // re-matched values, so the edit count here is 0).
-    match try_structured_processing(input_bytes, filename, fp.registry, fp.store, fp.profiles) {
-        Some(Ok(_)) => Ok(Some((input_bytes.to_vec(), 0))),
-        Some(Err(e)) if strict => Err(format!("structured processing failed: {e}")),
-        Some(Err(e)) => {
-            warn!(error = %e, "structured processing failed, falling back to scanner");
-            Ok(None)
-        }
-        None => Ok(None),
-    }
+    fp.pipeline()
+        .structured_base(input_bytes, filename)
+        .map_err(|e| format!("structured processing failed: {e}"))
 }
 
 fn build_format_preserving_scanner(
-    base_scanner: &Arc<StreamScanner>,
-    store: &Arc<MappingStore>,
+    fp: &FileProcessor,
     snapshot: scour_secrets::store::StoreSnapshot,
 ) -> Result<StreamScanner, scour_secrets::error::SanitizeError> {
-    let extra: Vec<ScanPattern> = store
-        .iter_since(snapshot)
-        .filter(|(_, orig, _)| scour_secrets::literal_seed_acceptable(orig.as_str()))
-        .filter_map(|(category, original, _)| {
-            let s = original.as_str();
-            // Label by category, never the value (labels appear in user-facing
-            // report/findings/summary output, which must contain no secrets).
-            let label = format!("field:{category}");
-            match ScanPattern::from_literal(s, category, label) {
-                Ok(pat) => Some(pat),
-                Err(e) => {
-                    warn!(error = %e, "could not compile field literal pattern");
-                    None
-                }
-            }
-        })
-        .collect();
-
-    base_scanner.for_structured_pass(extra)
+    fp.pipeline().format_preserving_scanner(snapshot)
 }
 
 pub(crate) fn load_profiles(path: &Path) -> Result<Vec<FileTypeProfile>, String> {

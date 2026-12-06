@@ -1,0 +1,162 @@
+//! The per-content redaction pipeline shared by every front end.
+//!
+//! One buffered piece of content (a file, stdin, or an archive entry) goes
+//! through the same three steps wherever it comes from:
+//!
+//! 1. **Structured pass** ([`ContentPipeline::structured_base`]): when a
+//!    [`FileTypeProfile`] matches the content's name, its processor redacts the
+//!    profile's fields — in place via byte-span edits when the processor
+//!    supports them, otherwise through the literal pass, which only populates
+//!    the store.
+//! 2. **Format-preserving scan** ([`ContentPipeline::format_preserving_scanner`]):
+//!    the base scanner, minus structure-corrupting patterns, plus every value
+//!    the structured pass discovered, runs over the structured result so the
+//!    same values are caught in comments and unstructured regions.
+//! 3. **Entropy** ([`ContentPipeline::apply_entropy`]): high-entropy tokens
+//!    the patterns missed are replaced.
+//!
+//! Keeping these steps in one place is what keeps the CLI, the archive
+//! processor and the MCP server (which runs the CLI) from drifting apart.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tracing::warn;
+
+use crate::entropy::{entropy_scan_bytes, merge_entropy_counts, EntropyConfig};
+use crate::error::Result;
+use crate::processor::profile::FileTypeProfile;
+use crate::processor::registry::ProcessorRegistry;
+use crate::scanner::{literal_seed_acceptable, ScanPattern, ScanStats, StreamScanner};
+use crate::store::{MappingStore, StoreSnapshot};
+
+/// Everything one piece of content needs to be sanitized.
+///
+/// All fields are borrowed, so a pipeline is cheap to build per call and is
+/// `Copy`.
+#[derive(Clone, Copy)]
+pub struct ContentPipeline<'a> {
+    /// The run's base scanner (already augmented with any discovered
+    /// literals the caller wants applied everywhere).
+    pub scanner: &'a Arc<StreamScanner>,
+    /// Structured processors.
+    pub registry: &'a ProcessorRegistry,
+    /// The run's shared mapping store.
+    pub store: &'a Arc<MappingStore>,
+    /// File-type profiles that select a structured processor by file name.
+    pub profiles: &'a [FileTypeProfile],
+    /// Entropy-detection configs; empty disables the entropy step.
+    pub entropy_configs: &'a [EntropyConfig],
+    /// Stop at the first structured-processing error instead of warning and
+    /// falling back to the plain scanner.
+    pub strict: bool,
+}
+
+impl ContentPipeline<'_> {
+    /// The profile whose file-name glob matches `filename`, if any.
+    #[must_use]
+    pub fn profile_for(&self, filename: &str) -> Option<&FileTypeProfile> {
+        self.profiles.iter().find(|p| p.matches_filename(filename))
+    }
+
+    /// Run the structured pass over `content`.
+    ///
+    /// Returns the bytes the format-preserving scanner should run over,
+    /// paired with the number of in-place field edits made:
+    ///
+    /// - edit-applied bytes and the edit count, when the processor supports
+    ///   byte-span edits;
+    /// - the original bytes and a zero count, when only the literal pass
+    ///   applies (it populates the store; the scanner then re-matches and
+    ///   counts those values);
+    /// - `None` when no profile matches, the processor declines, or (without
+    ///   [`strict`](Self::strict)) processing fails. The caller then
+    ///   uses the plain scanner over the original bytes.
+    ///
+    /// # Errors
+    ///
+    /// With [`strict`](Self::strict), the processor's error.
+    pub fn structured_base(
+        &self,
+        content: &[u8],
+        filename: &str,
+    ) -> Result<Option<(Vec<u8>, usize)>> {
+        let Some(profile) = self.profile_for(filename) else {
+            return Ok(None);
+        };
+        // Prefer span-based edit mode: exact, format-preserving, leak-free.
+        match self.registry.process_to_edits(content, profile, self.store) {
+            Ok(Some(result)) => return Ok(Some(result)),
+            Ok(None) => {}
+            Err(e) if self.strict => return Err(e),
+            Err(e) => warn!(error = %e, "structured edit pass failed, trying literal pass"),
+        }
+        // Fall back to the literal structured pass (populates the store; the
+        // format-preserving scanner then runs over the original bytes and
+        // counts the re-matched values, so the edit count here is 0).
+        match self.registry.process(content, profile, self.store) {
+            Ok(Some(_)) => Ok(Some((content.to_vec(), 0))),
+            Ok(None) => Ok(None),
+            Err(e) if self.strict => Err(e),
+            Err(e) => {
+                warn!(error = %e, "structured processing failed, falling back to scanner");
+                Ok(None)
+            }
+        }
+    }
+
+    /// The scanner for structured content: the base scanner without
+    /// structure-corrupting patterns, plus a literal pattern for every
+    /// acceptable value the store gained since `since`.
+    ///
+    /// # Errors
+    ///
+    /// Scanner construction failures.
+    pub fn format_preserving_scanner(&self, since: StoreSnapshot) -> Result<StreamScanner> {
+        let extra: Vec<ScanPattern> = self
+            .store
+            .iter_since(since)
+            .filter(|(_, original, _)| literal_seed_acceptable(original.as_str()))
+            .filter_map(|(category, original, _)| {
+                // Label by category, never the value (labels appear in
+                // user-facing report/findings/summary output, which must
+                // contain no secrets).
+                let label = format!("field:{category}");
+                match ScanPattern::from_literal(original.as_str(), category, label) {
+                    Ok(pat) => Some(pat),
+                    Err(e) => {
+                        warn!(error = %e, "could not compile field literal pattern");
+                        None
+                    }
+                }
+            })
+            .collect();
+        self.scanner.for_structured_pass(extra)
+    }
+
+    /// Run the entropy step over sanitized `bytes`, returning the output and
+    /// the per-label replacement counts. Returns the input unchanged when no
+    /// entropy config is set.
+    ///
+    /// # Errors
+    ///
+    /// Store failures. Fail-closed: on error no output is returned.
+    pub fn entropy(&self, bytes: &[u8]) -> Result<(Vec<u8>, HashMap<String, u64>)> {
+        entropy_scan_bytes(bytes, self.entropy_configs, self.store)
+    }
+
+    /// [`entropy`](Self::entropy) with the counts merged into `stats`. Does
+    /// not copy when no entropy config is set.
+    ///
+    /// # Errors
+    ///
+    /// Store failures. Fail-closed: on error no output is returned.
+    pub fn apply_entropy(&self, bytes: Vec<u8>, stats: &mut ScanStats) -> Result<Vec<u8>> {
+        if self.entropy_configs.is_empty() {
+            return Ok(bytes);
+        }
+        let (out, counts) = self.entropy(&bytes)?;
+        merge_entropy_counts(stats, counts);
+        Ok(out)
+    }
+}

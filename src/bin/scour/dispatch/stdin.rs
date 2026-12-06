@@ -40,20 +40,21 @@ impl FileProcessor<'_> {
                 // Prefer span-based edit mode; fall back to the literal pass,
                 // then to the plain scanner.
                 let structured_base =
-                    structured_base_bytes(&input_bytes, &format!("stdin.{ext}"), &fp, cli.strict)?;
+                    structured_base_bytes(&input_bytes, &format!("stdin.{ext}"), &fp)?;
 
                 // The structured edit count is ignored here: the stdin path
                 // already derives `structured_reps` from store growth below.
                 if let Some((base, _field_edits)) = structured_base {
                     {
                         let per_content_scanner =
-                            build_format_preserving_scanner(fp.scanner, fp.store, store_snapshot)
+                            build_format_preserving_scanner(&fp, store_snapshot)
                                 .map_err(|e| format!("failed to build content scanner: {e}"))?;
                         let (mut output_bytes, scan_stats) =
                             scanner_fallback(&per_content_scanner, &base)?;
-                        let (ent_out, ent_lc) =
-                            entropy_scan_bytes(&output_bytes, fp.entropy_configs, fp.store)
-                                .map_err(|e| format!("entropy pass failed: {e}"))?;
+                        let (ent_out, ent_lc) = fp
+                            .pipeline()
+                            .entropy(&output_bytes)
+                            .map_err(|e| format!("entropy pass failed: {e}"))?;
                         output_bytes = ent_out;
                         let ent_total: u64 = ent_lc.values().sum();
                         let method = format!("structured+scan:{ext}");
