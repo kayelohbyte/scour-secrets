@@ -45,8 +45,10 @@ next, even if it changes output.
 ### Output
 
 - **Sanitized content.** Format preservation (length, structure,
-  quoting) is covered. Which values get replaced is not: see
-  [Not covered](#not-covered).
+  quoting) is covered, and so is the shape of each category's
+  replacement, such as a hostname keeping its domain (see
+  [categories](docs/categories.md)). Which values get replaced is not:
+  see [Not covered](#not-covered).
 - **Deterministic replacements.** Under `-d`, the same input, key and
   salt give the same output on every machine and OS, and for every thread
   count. The one exception is two values of 4 or more bytes that clash on

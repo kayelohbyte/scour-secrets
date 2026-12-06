@@ -46,12 +46,6 @@ once their design questions are settled.
   and scrub its bare occurrences everywhere — the same two-pass guarantee the
   profiles get, for formats no structured processor covers. Needs a discovery
   pre-pass for scanner patterns, mirroring the existing profile pre-pass.
-- **Hostname replacement domain-suffix policy.** The hostname category
-  preserves everything after the first dot so replacements stay plausible
-  (`db01.corp.example.com` → `x9f2.corp.example.com`) — which deliberately
-  leaves internal domain names visible. Decide whether that stays the default,
-  becomes configurable, or splits into distinct hostname/FQDN categories, and
-  document the choice.
 - **Span-edit support for `command_output`.** The processor currently
   implements only `process` (re-serialization); implementing
   `process_to_edits` would give it the byte-exact span-editing fast path the
