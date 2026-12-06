@@ -418,6 +418,27 @@ pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Result
     Ok(out)
 }
 
+thread_local! {
+    /// Field values replaced on this thread by [`replace_value`] and
+    /// [`replace_by_signal`]; read through [`count_field_replacements`].
+    static FIELD_REPLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_field_replacement() {
+    FIELD_REPLACEMENTS.with(|c| c.set(c.get() + 1));
+}
+
+/// Run `f` and return its result with the number of field values it
+/// replaced through [`replace_value`] / [`replace_by_signal`] on this thread.
+/// Nested calls each see only their own count.
+pub(crate) fn count_field_replacements<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let outer = FIELD_REPLACEMENTS.with(|c| c.replace(0));
+    let out = f();
+    let inner = FIELD_REPLACEMENTS.with(|c| c.replace(outer));
+    FIELD_REPLACEMENTS.with(|c| c.set(c.get() + inner));
+    (out, inner)
+}
+
 /// Replace a value through the mapping store using a field rule's category.
 ///
 /// Returns the original `value` unchanged when it is shorter than
@@ -434,6 +455,9 @@ pub(crate) fn replace_value(value: &str, rule: &FieldRule, store: &MappingStore)
     // whole rather than passed through (fail closed).
     if rule.path_entities && !value.contains("://") {
         if let Some(transformed) = path_entities::scrub_gitlab_path_entities(value, store)? {
+            if transformed != value {
+                note_field_replacement();
+            }
             return Ok(transformed);
         }
     }
@@ -448,6 +472,9 @@ pub(crate) fn replace_value(value: &str, rule: &FieldRule, store: &MappingStore)
         .unwrap_or(Category::Custom("field".into()));
     let sanitized = store.get_or_insert(&category, value)?;
     register_escaped_aliases(store, &category, value, sanitized.as_str());
+    if sanitized != value {
+        note_field_replacement();
+    }
     Ok(sanitized.to_string())
 }
 
@@ -656,6 +683,9 @@ pub(crate) fn replace_by_signal(
     }
     let replaced = store.get_or_insert(&sig.category, value)?;
     register_escaped_aliases(store, &sig.category, value, replaced.as_str());
+    if replaced != value {
+        note_field_replacement();
+    }
     Ok(Some(replaced.to_string()))
 }
 

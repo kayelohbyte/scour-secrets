@@ -6,8 +6,8 @@
 //! 1. **Structured pass** ([`ContentPipeline::structured_base`]): when a
 //!    [`FileTypeProfile`] matches the content's name, its processor redacts the
 //!    profile's fields — in place via byte-span edits when the processor
-//!    supports them, otherwise through the literal pass, which only populates
-//!    the store.
+//!    supports them, otherwise by taking the processor's own redacted output.
+//!    Either way the store learns every replaced value.
 //! 2. **Format-preserving scan** ([`ContentPipeline::format_preserving_scanner`]):
 //!    the base scanner, minus structure-corrupting patterns, plus every value
 //!    the structured pass discovered, runs over the structured result so the
@@ -90,13 +90,14 @@ impl<'a> ContentPipeline<'a> {
     /// Run the structured pass over `content`.
     ///
     /// Returns the bytes the format-preserving scanner should run over,
-    /// paired with the number of in-place field edits made:
+    /// paired with the number of field values the structured pass replaced:
     ///
     /// - edit-applied bytes and the edit count, when the processor supports
     ///   byte-span edits;
-    /// - the original bytes and a zero count, when only the literal pass
-    ///   applies (it populates the store; the scanner then re-matches and
-    ///   counts those values);
+    /// - the processor's redacted output and its replacement count
+    ///   otherwise. Every field value is already replaced in these bytes,
+    ///   whatever its length; the scanner only adds the same values where
+    ///   they recur outside their fields;
     /// - `None` when no profile matches, the processor declines, or (without
     ///   [`strict`](Self::strict)) processing fails. The caller then
     ///   uses the plain scanner over the original bytes.
@@ -110,8 +111,7 @@ impl<'a> ContentPipeline<'a> {
         filename: &str,
     ) -> Result<Option<(Vec<u8>, usize)>> {
         Ok(match self.structured_pass(content, filename)? {
-            StructuredPass::Edited(bytes, count) => Some((bytes, count)),
-            StructuredPass::Literal => Some((content.to_vec(), 0)),
+            StructuredPass::Redacted(bytes, count) => Some((bytes, count)),
             StructuredPass::None => None,
         })
     }
@@ -121,8 +121,8 @@ impl<'a> ContentPipeline<'a> {
     /// redact them everywhere. Returns whether the structured pass applied.
     ///
     /// Uses exactly the logic of [`structured_base`](Self::structured_base)
-    /// (edit pass first, then the literal pass), so discovery and output
-    /// agree on which values a file contributes.
+    /// (edit pass first, then the processor's own output), so discovery and
+    /// output agree on which values a file contributes.
     ///
     /// # Errors
     ///
@@ -140,20 +140,21 @@ impl<'a> ContentPipeline<'a> {
         };
         // Prefer span-based edit mode: exact, format-preserving, leak-free.
         match self.registry.process_to_edits(content, profile, self.store) {
-            Ok(Some((bytes, count))) => return Ok(StructuredPass::Edited(bytes, count)),
+            Ok(Some((bytes, count))) => return Ok(StructuredPass::Redacted(bytes, count)),
             Ok(None) => {}
             Err(e) if self.strict => return Err(e),
             Err(e) => warn!(
                 file = %filename,
                 error = %e,
-                "structured edit pass failed, trying literal pass"
+                "structured edit pass failed, trying the processor output"
             ),
         }
-        // Fall back to the literal structured pass (populates the store; the
-        // format-preserving scanner then runs over the original bytes and
-        // counts the re-matched values, so the edit count here is 0).
-        match self.registry.process(content, profile, self.store) {
-            Ok(Some(_)) => Ok(StructuredPass::Literal),
+        // No span edits: use the processor's own redacted output. Rescanning
+        // the original bytes instead would miss every field value the
+        // scanner's literal gate rejects (under four characters, or a
+        // four-digit number), and those would ship verbatim.
+        match self.registry.process_counted(content, profile, self.store) {
+            Ok(Some((bytes, count))) => Ok(StructuredPass::Redacted(bytes, count)),
             Ok(None) => Ok(StructuredPass::None),
             Err(e) if self.strict => Err(e),
             Err(e) => {
@@ -255,10 +256,9 @@ impl<'a> ContentPipeline<'a> {
 
 /// Outcome of the structured pass over one piece of content.
 enum StructuredPass {
-    /// Span edits applied: the edited bytes and the edit count.
-    Edited(Vec<u8>, usize),
-    /// Only the literal pass applied; the store holds the values.
-    Literal,
+    /// The redacted bytes (span edits, or the processor's output) and the
+    /// number of field values replaced.
+    Redacted(Vec<u8>, usize),
     /// No profile, the processor declined, or (non-strict) it failed.
     None,
 }

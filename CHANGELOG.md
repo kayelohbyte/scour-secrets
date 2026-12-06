@@ -86,6 +86,17 @@ These are breaking: the old spellings are gone, with no alias.
 
 ### Fixed
 
+- **Short field values no longer leak through env, ini, key_value, log and
+  command_output profiles.** These processors have no span edits, and their
+  redacted output was thrown away in favour of a rescan of the original
+  bytes that only matched values of four or more characters that are not
+  four-digit numbers. `PIN=1234`, `DB_PASSWORD=abc` and
+  `gitlab_rails['smtp_password'] = "9271"` shipped verbatim, with or without
+  `--strict`, in files, stdin and archives. The processor's own output is
+  now used, and its replacements count under `profile-field`. A field rule
+  now replaces its whole value where the rescan used to catch only part of
+  it (a gitlab.rb `sentry_dsn` is replaced as a URL, host included).
+
 - **Password files are checked and read through one handle.** The
   permission check ran on an opened file but the read reopened the path, so
   a file swapped in between was read unchecked. `--password-file` and the

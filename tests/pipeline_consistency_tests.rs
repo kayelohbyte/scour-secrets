@@ -154,6 +154,34 @@ fn run_wide_seeding_skips_four_digit_values() {
     assert!(!log.contains(CANARY), "discovered value leaked: {log}");
 }
 
+/// The same gate for a processor without span edits (env): the four-digit
+/// value is not seeded run-wide, so the log keeps its port, but the `.env`
+/// file's own field is still redacted.
+#[test]
+fn run_wide_seeding_skips_four_digit_values_env() {
+    let ws = Workspace::new();
+    ws.write(
+        "profile.json",
+        r#"[{"processor":"env","extensions":[".env"],"fields":[{"pattern":"*PASSWORD*","category":"custom:password"}]}]"#,
+    );
+    ws.write(
+        "app.env",
+        &format!("DB_PASSWORD=8080\nAPI_PASSWORD={CANARY}\n"),
+    );
+    ws.write(
+        "app.log",
+        &format!("listening on 8080\nlogin with {CANARY}\n"),
+    );
+    let out = ws.run(&["app.env", "app.log"], &[]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let env = ws.output("app-sanitized.env");
+    assert!(!env.contains("DB_PASSWORD=8080"), "own field leaked: {env}");
+    assert!(!env.contains(CANARY), "own field leaked: {env}");
+    let log = ws.output("app-sanitized.log");
+    assert!(log.contains("listening on 8080"), "port rewritten: {log}");
+    assert!(!log.contains(CANARY), "discovered value leaked: {log}");
+}
+
 // ---------------------------------------------------------------------------
 // Structured fallback
 // ---------------------------------------------------------------------------

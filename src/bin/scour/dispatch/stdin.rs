@@ -35,7 +35,7 @@ impl FileProcessor<'_> {
             let store_snapshot = fp.store.snapshot();
             let label = format!("Processing structured stdin ({ext})");
             return with_progress_scope(fp.progress, &label, move |_| {
-                // Prefer span-based edit mode; fall back to the literal pass,
+                // Prefer span-based edit mode; fall back to the processor output,
                 // then to the plain scanner.
                 let structured_base =
                     structured_base_bytes(&input_bytes, &format!("stdin.{ext}"), &fp)?;

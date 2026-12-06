@@ -156,6 +156,28 @@ impl ProcessorRegistry {
         }
     }
 
+    /// [`process`](Self::process), also returning how many field values the
+    /// processor replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns the underlying processor's error if processing fails.
+    pub fn process_counted(
+        &self,
+        content: &[u8],
+        profile: &FileTypeProfile,
+        store: &MappingStore,
+    ) -> Result<Option<(Vec<u8>, usize)>> {
+        match self.find_processor(content, profile) {
+            Some(proc) => {
+                let (output, count) =
+                    super::count_field_replacements(|| proc.process(content, profile, store));
+                Ok(Some((output?, count)))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// Span-based structured processing: returns the edited bytes when the
     /// matching processor supports [`Processor::process_to_edits`], or `None`
     /// when there is no matching processor or it does not support span editing

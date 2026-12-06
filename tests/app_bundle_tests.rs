@@ -1265,9 +1265,9 @@ fn stale_local_profile_warns_on_app_run() {
     );
 }
 
-/// The Sentry DSN regex (`gitlab_sentry_key`) had no dedicated test coverage
-/// anywhere. Confirms the 32-char auth key before the `@` is redacted while
-/// the rest of the DSN URL survives (capture-group-1 partial replacement).
+/// A `sentry_dsn` in gitlab.rb matches the profile's `*_dsn*` field rule
+/// (category `url`), so the whole DSN is replaced by a URL-shaped value: the
+/// auth key, host and project id are all gone, the scheme and shape stay.
 #[test]
 fn sentry_dsn_key_is_scrubbed() {
     let dir = tempdir().unwrap();
@@ -1305,8 +1305,12 @@ fn sentry_dsn_key_is_scrubbed() {
         "Sentry DSN auth key must be scrubbed; got:\n{result}"
     );
     assert!(
-        result.contains("@sentry.example.com/12"),
-        "rest of the DSN URL must survive (capture-group-1 partial replacement); got:\n{result}"
+        !result.contains("sentry.example.com"),
+        "the profile's url rule replaces the host too; got:\n{result}"
+    );
+    assert!(
+        result.starts_with("sentry_dsn = 'https://") && result.contains('@'),
+        "the DSN keeps its URL shape; got:\n{result}"
     );
 }
 
