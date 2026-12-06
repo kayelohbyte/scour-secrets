@@ -91,3 +91,21 @@ fn scan_findings_takes_an_optional_path() {
     assert_eq!(to_stdout.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&to_stdout.stdout).contains("\"type\":\"summary\""));
 }
+
+/// Exit 2 means "matches found": a usage error exits 1 so CI cannot read a
+/// typo as a finding. Help and version exit 0.
+#[test]
+fn usage_errors_exit_1_not_2() {
+    let dir = tempdir().unwrap();
+    write_secrets(dir.path());
+    let out = scan(dir.path(), &["--no-such-flag"], None);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--no-such-flag"));
+    for args in [&["--help"][..], &["--version"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+    }
+}

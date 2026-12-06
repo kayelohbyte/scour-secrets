@@ -8,9 +8,9 @@ use std::time::SystemTime;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
-use scour_secrets::secrets::{
-    decrypt_secrets, entries_to_patterns, extract_allow_patterns, parse_secrets, SecretEntry,
-    SecretsFormat,
+use scour_secrets::{
+    __internal::extract_allow_patterns, decrypt_secrets, entries_to_patterns, parse_secrets,
+    SecretEntry, SecretsFormat,
 };
 use scour_secrets::{
     atomic_write, format_llm_prompt, format_llm_prompt_reference, strip_values_from_text,
@@ -258,15 +258,7 @@ pub(crate) fn run_sanitize(
         || cli.extract_context
         || !cli.quiet;
     let report_builder = if report_enabled {
-        let timestamp = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| {
-                let secs = d.as_secs();
-                let (s, m, h) = (secs % 60, (secs / 60) % 60, (secs / 3600) % 24);
-                let days = secs / 86400;
-                format!("epoch+{days}d {:02}:{:02}:{:02}Z", h, m, s)
-            })
-            .unwrap_or_else(|_| "unknown".into());
+        let timestamp = scour_secrets::rfc3339_utc(SystemTime::now());
 
         Some(ReportBuilder::new(
             ReportMetadata::new(env!("CARGO_PKG_VERSION"), timestamp)

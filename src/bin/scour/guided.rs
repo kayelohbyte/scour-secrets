@@ -646,8 +646,8 @@ pub(crate) fn template_body_aws() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scour_secrets::builtin_rules::private_key_entries;
-    use scour_secrets::secrets::{parse_secrets, SecretsFormat};
+    use scour_secrets::__internal::private_key_entries;
+    use scour_secrets::{parse_secrets, SecretsFormat};
 
     /// The templates spell out the private-key rules for users who scan with
     /// a template-based secrets file; they must stay identical to the

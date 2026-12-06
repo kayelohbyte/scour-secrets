@@ -62,6 +62,7 @@ pub fn record_field_edits(stats: &mut ScanStats, count: usize) {
 
 /// The result of the structured pass over one piece of content.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct StructuredOutput {
     /// The redacted bytes the format-preserving scanner runs over.
     pub bytes: Vec<u8>,
@@ -76,6 +77,7 @@ pub struct StructuredOutput {
 /// All fields are borrowed, so a pipeline is cheap to build per call and is
 /// `Copy`.
 #[derive(Clone, Copy)]
+#[non_exhaustive]
 pub struct ContentPipeline<'a> {
     /// The run's base scanner (already augmented with any discovered
     /// literals the caller wants applied everywhere).
@@ -99,6 +101,53 @@ pub struct ContentPipeline<'a> {
 }
 
 impl<'a> ContentPipeline<'a> {
+    /// A pipeline over `scanner`, `registry` and `store` with no profiles,
+    /// no fallback profiles, no entropy configs and `strict` off.
+    #[must_use]
+    pub fn new(
+        scanner: &'a Arc<StreamScanner>,
+        registry: &'a ProcessorRegistry,
+        store: &'a Arc<MappingStore>,
+    ) -> Self {
+        Self {
+            scanner,
+            registry,
+            store,
+            profiles: &[],
+            fallback_profiles: &[],
+            entropy_configs: &[],
+            strict: false,
+        }
+    }
+
+    /// Set the file-type profiles.
+    #[must_use]
+    pub fn with_profiles(mut self, profiles: &'a [FileTypeProfile]) -> Self {
+        self.profiles = profiles;
+        self
+    }
+
+    /// Set the fallback profiles (see [`fallback_profiles`](Self::fallback_profiles)).
+    #[must_use]
+    pub fn with_fallback_profiles(mut self, fallback_profiles: &'a [FileTypeProfile]) -> Self {
+        self.fallback_profiles = fallback_profiles;
+        self
+    }
+
+    /// Set the entropy-detection configs.
+    #[must_use]
+    pub fn with_entropy_configs(mut self, entropy_configs: &'a [EntropyConfig]) -> Self {
+        self.entropy_configs = entropy_configs;
+        self
+    }
+
+    /// Set [`strict`](Self::strict).
+    #[must_use]
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
     /// The profile whose file-name glob matches `filename`, if any.
     #[must_use]
     pub fn profile_for(&self, filename: &str) -> Option<&'a FileTypeProfile> {

@@ -517,3 +517,20 @@ mod archive {
         assert_strict_failure(&out, "conf/broken.yaml");
     }
 }
+
+/// A secret found under two labels (the `token` key-name signal and the
+/// `api_key=` pattern, in different categories) gets one token.
+#[test]
+fn one_secret_gets_one_token_across_detectors() {
+    let h = Home::new();
+    let json = format!(r#"{{"token":"{V1}","cmd":"curl -H api_key={V1} x"}}"#);
+    let out = sanitized(&h.stdin("json", &json, &[]));
+    let v: serde_json::Value = serde_json::from_str(&out).expect("output is JSON");
+    let token = v["token"].as_str().unwrap();
+    assert_ne!(token, V1);
+    assert_eq!(
+        v["cmd"].as_str().unwrap(),
+        format!("curl -H api_key={token} x"),
+        "{out}"
+    );
+}

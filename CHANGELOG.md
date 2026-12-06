@@ -9,6 +9,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Streamed structured files follow `--strict`.** A structured file over
+  `--max-structured-size` that a streaming processor (JSONL) failed to
+  parse always stopped the run; now, as for smaller files, it is scanned
+  as text with a warning unless `--strict` is set. Discovery also picks
+  the buffered or streaming path by size, as the output pass does.
+- **Stdin is read only when asked for.** With input paths, a pipe on stdin
+  used to be read as an extra input on Unix (not on Windows), so a CI step
+  or a `find | while read` loop could feed it unrelated data. Now stdin is
+  read only when there are no paths or one of them is `-`, on every OS.
+  `--output -` with several inputs is an error (exit 1); it used to create
+  a directory named `-`.
+- **One secret, one token.** A secret found under two labels, such as a
+  `token` field (key-name signal, `custom:credential`) and an `api_key=`
+  pattern (`auth_token`), got a different replacement for each. Opaque
+  categories (`auth_token` and every `custom:<tag>`) now share one HMAC
+  domain, and in random mode a value already mapped under one of them
+  reuses that token. Deterministic output changes for custom categories.
+- **`HmacHash` separates categories.** The library strategy hashed the
+  value alone, so the same value got the same hash in every category,
+  linking them across a document. It now hashes the category tag too, as
+  `HmacGenerator` does. Its output changes for every input.
+- **Releases run the test suite first.** The release workflow tests the
+  tagged commit on Linux, macOS and Windows before it builds binaries or
+  publishes to crates.io.
+- **STABILITY.md** says what SemVer covers from 1.0: flags, exit codes,
+  config and secrets files, output formats, the library root, the MCP
+  tools, and what is deliberately not covered (detection rules,
+  human-facing text).
+- **Report and findings output are versioned and stable.** The `--report`
+  JSON and every `--findings` line carry `"schema_version": 1`, described
+  by JSON Schemas in `docs/schemas/`. Files are listed sorted by path and
+  `pattern_counts` keys are sorted, so the output is the same for every
+  thread count. `metadata.timestamp` (and SARIF `endTimeUtc`) is RFC 3339
+  UTC (`2026-12-06T12:09:59Z`); it was `epoch+<days>d hh:mm:ssZ`, which
+  SARIF consumers reject. Library: `REPORT_SCHEMA_VERSION`,
+  `rfc3339_utc`; `FileReport::pattern_counts` and
+  `ReportSummary::pattern_counts` are `BTreeMap`s.
+- **A usage error exits 1.** Clap's default exit code for a bad flag was
+  2, the code for "matches found", so a typo in a CI job read as a
+  finding. Exit codes are now: 0 clean, 1 error (usage errors included),
+  2 matches found, 130 interrupted.
+- **Library: the public API is the crate root.** The modules are private,
+  so `scour_secrets::scanner::StreamScanner` and the like become
+  `scour_secrets::StreamScanner`. Items only the CLI and tests use moved to
+  the hidden `scour_secrets::__internal`, with no compatibility promise:
+  the individual processor types (use `ProcessorRegistry::get`),
+  `record_mapped`, `literal_seed_acceptable`, `MIN_DISCOVERED_LITERAL_LEN`,
+  `load_encrypted_secrets`, `load_plaintext_secrets`,
+  `extract_allow_patterns`, `derive_key_argon2`, `merge_entropy_counts`,
+  `shannon_entropy`, `ENTROPY_DELIMITERS`, `DETERMINISTIC_MIN_SAME_LENGTH`,
+  `record_field_edits`, `DISCOVERED_LABEL_PREFIX` and `private_key_entries`
+  (use `builtin_detector_entries`). Newly at the root: `AllowlistResult`,
+  `MatchLocationsResult`, `SiblingPredicate`, `StructuredOutput`,
+  `MappedValues`, `SecretsLoadResult`, `PatternCompileResult`,
+  `builtin_detector_entries`. `ContentPipeline`, `StructuredOutput`,
+  `EntropyConfig`, `EntropyCharset`, `FieldNameSignal`, `SiblingPredicate`
+  and `ScanPattern` are `#[non_exhaustive]`: build a pipeline with
+  `ContentPipeline::new(..).with_*(..)` and an entropy config with
+  `EntropyConfig::default().with_*(..)`.
+
 - **Library: the structured pass reports the values it mapped.**
   `ContentPipeline::structured_base` returns a `StructuredOutput` (bytes,
   field-edit count, `mapped`), and `format_preserving_scanner` and
@@ -109,6 +169,12 @@ These are breaking: the old spellings are gone, with no alias.
 
 ### Fixed
 
+- **The ansible bundle finds connection passwords under any key.** Its
+  `ansible_*_pass` and `vault_password` rules matched top-level keys only,
+  so an inventory-style `all.vars.ansible_ssh_pass` was left in place.
+- **Docs: a bare field pattern matches a top-level key only.** The
+  structured-processing guide said `password` matched at any depth; use
+  `*.password` for that.
 - **zip 2 → 9.** Clears six RustSec advisories against zip 2.6
   (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548). They concern
   extraction APIs that scour-secrets does not call, but the old version

@@ -21,10 +21,9 @@ say so — see [Feedback](#feedback).
 
 These are the gates between here and a 1.0 that we're comfortable freezing:
 
-- **CLI stability audit + written policy.** Review every flag, the report/SARIF/
-  findings schemas, and exit codes; deprecate or merge what's awkward; then
-  publish a stability contract describing what SemVer means for each. Held open
-  pending feedback (see above).
+- **CLI stability audit + written policy.** Done: the flag audit landed, the
+  report and findings output are versioned with JSON Schemas, and
+  [STABILITY.md](STABILITY.md) says what SemVer covers for each surface.
 - **Mechanical API-compatibility enforcement.** CI runs `cargo-semver-checks`
   against the published baseline so accidental breaking changes to the library
   API fail a PR. (Active once the crate is published to crates.io.)
@@ -47,12 +46,6 @@ once their design questions are settled.
   and scrub its bare occurrences everywhere — the same two-pass guarantee the
   profiles get, for formats no structured processor covers. Needs a discovery
   pre-pass for scanner patterns, mirroring the existing profile pre-pass.
-- **Hostname replacement domain-suffix policy.** The hostname category
-  preserves everything after the first dot so replacements stay plausible
-  (`db01.corp.example.com` → `x9f2.corp.example.com`) — which deliberately
-  leaves internal domain names visible. Decide whether that stays the default,
-  becomes configurable, or splits into distinct hostname/FQDN categories, and
-  document the choice.
 - **Span-edit support for `command_output`.** The processor currently
   implements only `process` (re-serialization); implementing
   `process_to_edits` would give it the byte-exact span-editing fast path the

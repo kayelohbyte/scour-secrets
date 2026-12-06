@@ -9,11 +9,11 @@
 //! - Mixed pattern types
 //! - Edge cases (empty input, no matches, very small chunks)
 
-use scour_secrets::category::Category;
-use scour_secrets::error::SanitizeError;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::SanitizeError;
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -479,7 +479,7 @@ fn stats_pattern_counts_per_type() {
 
 #[test]
 fn scanner_with_strategy_generator() {
-    use scour_secrets::strategy::{EntropyMode, RandomString, StrategyGenerator};
+    use scour_secrets::{EntropyMode, RandomString, StrategyGenerator};
 
     let strat = Box::new(RandomString::new());
     let gen = Arc::new(StrategyGenerator::new(
@@ -507,7 +507,7 @@ fn scanner_with_strategy_generator() {
 
 #[test]
 fn scanner_with_category_aware_strategy() {
-    use scour_secrets::strategy::{CategoryAwareStrategy, EntropyMode, StrategyGenerator};
+    use scour_secrets::{CategoryAwareStrategy, EntropyMode, StrategyGenerator};
 
     let gen = Arc::new(StrategyGenerator::new(
         Box::new(CategoryAwareStrategy::new()),

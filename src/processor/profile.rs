@@ -88,6 +88,7 @@ pub const DEFAULT_FIELD_SIGNAL_THRESHOLD: f64 = 3.5;
 /// - **Medium** (`threshold: 3.5`): `api_key`, `access_key`, `auth_token`,
 ///   `token`, `signing_key`, `encryption_key`, `credential`, `cert`
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FieldNameSignal {
     /// Original pattern string — shown in error messages and log output.
     pub key_pattern: String,
@@ -234,6 +235,7 @@ pub struct FieldRule {
 
 /// Sibling-field predicate for [`FieldRule::when_sibling`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SiblingPredicate {
     /// Sibling field name (a raw member name in the same object, not a
     /// dot path).
@@ -429,8 +431,8 @@ impl FileTypeProfile {
     /// # Examples
     ///
     /// ```
-    /// use scour_secrets::processor::profile::FieldRule;
-    /// use scour_secrets::processor::profile::FileTypeProfile;
+    /// use scour_secrets::FieldRule;
+    /// use scour_secrets::FileTypeProfile;
     ///
     /// let profile = FileTypeProfile::new("json", vec![])
     ///     .with_extension(".json");

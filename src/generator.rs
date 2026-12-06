@@ -51,7 +51,7 @@ pub trait ReplacementGenerator: Send + Sync {
     /// The default appends `-<attempt>` to the attempt-0 replacement, which
     /// is distinct for every attempt but changes the length. The built-in
     /// generators re-derive a same-length candidate first and only widen
-    /// after [`SAME_LENGTH_ATTEMPTS`].
+    /// after `SAME_LENGTH_ATTEMPTS` (4) tries.
     fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
         let base = self.generate(category, original);
         if attempt == 0 {

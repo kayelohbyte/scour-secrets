@@ -29,9 +29,9 @@
 //! ## Example: Store-Level Replacement
 //!
 //! ```rust
-//! use scour_secrets::category::Category;
-//! use scour_secrets::generator::HmacGenerator;
-//! use scour_secrets::store::MappingStore;
+//! use scour_secrets::Category;
+//! use scour_secrets::HmacGenerator;
+//! use scour_secrets::MappingStore;
 //! use std::sync::Arc;
 //!
 //! // Create a deterministic generator with a fixed seed.
@@ -53,10 +53,10 @@
 //! ## Example: Streaming Scanner
 //!
 //! ```rust
-//! use scour_secrets::category::Category;
-//! use scour_secrets::generator::HmacGenerator;
-//! use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-//! use scour_secrets::store::MappingStore;
+//! use scour_secrets::Category;
+//! use scour_secrets::HmacGenerator;
+//! use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
+//! use scour_secrets::MappingStore;
 //! use std::sync::Arc;
 //!
 //! // Build patterns.
@@ -86,7 +86,7 @@
 //! surrounding lines for LLM-friendly triage:
 //!
 //! ```rust
-//! use scour_secrets::log_context::{extract_context, LogContextConfig};
+//! use scour_secrets::{extract_context, LogContextConfig};
 //!
 //! let sanitized = "INFO  request received\n\
 //!                  ERROR disk full on /dev/sda1\n\
@@ -120,28 +120,31 @@
     clippy::similar_names
 )]
 
-pub mod allowlist;
-pub mod atomic;
-pub mod builtin_rules;
-pub mod category;
-pub mod entropy;
-pub mod error;
-pub mod generator;
-pub mod llm;
-pub mod log_context;
-pub mod pipeline;
-pub mod processor;
-pub mod report;
-pub mod scanner;
-pub mod secrets;
-pub mod store;
-pub mod strategy;
-pub mod strip_values;
+mod allowlist;
+mod atomic;
+mod builtin_rules;
+mod category;
+mod entropy;
+mod error;
+mod generator;
+mod llm;
+mod log_context;
+mod pipeline;
+mod processor;
+mod report;
+mod scanner;
+mod secrets;
+mod store;
+mod strategy;
+mod strip_values;
 
-// Re-exports for convenience.
+// The public API: everything a library user needs is re-exported here.
+// The modules themselves are private, so their layout can change freely.
+pub use allowlist::{AllowlistMatcher, AllowlistResult};
 pub use atomic::{atomic_write, atomic_write_private, AtomicFileWriter};
+pub use builtin_rules::builtin_detector_entries;
 pub use category::Category;
-pub use entropy::{entropy_scan_bytes, merge_entropy_counts, EntropyCharset, EntropyConfig};
+pub use entropy::{entropy_scan_bytes, EntropyCharset, EntropyConfig};
 pub use error::{Result, SanitizeError};
 pub use generator::{HmacGenerator, LengthPolicy, RandomGenerator, ReplacementGenerator};
 pub use llm::{
@@ -152,7 +155,7 @@ pub use log_context::{
     extract_context, extract_context_reader, LogContextConfig, LogContextMatch, LogContextResult,
     DEFAULT_CONTEXT_LINES, DEFAULT_KEYWORDS, DEFAULT_MAX_MATCHES,
 };
-pub use pipeline::ContentPipeline;
+pub use pipeline::{ContentPipeline, StructuredOutput};
 #[cfg(feature = "archive")]
 pub use processor::archive::{
     ArchiveFilter, ArchiveFormat, ArchiveProcessor, ArchiveProgress, ArchiveStats, EntryCallback,
@@ -160,24 +163,47 @@ pub use processor::archive::{
 pub use processor::limits::DEFAULT_ARCHIVE_DEPTH;
 pub use processor::{
     FieldNameSignal, FieldRule, FileTypeProfile, Processor, ProcessorRegistry, Replacement,
-    DEFAULT_FIELD_SIGNAL_THRESHOLD,
+    SiblingPredicate, DEFAULT_FIELD_SIGNAL_THRESHOLD,
 };
 pub use report::{
-    FileReport, MatchLocationsResult, ReportBuilder, ReportMetadata, ReportSummary, SanitizeReport,
+    rfc3339_utc, FileReport, MatchLocationsResult, ReportBuilder, ReportMetadata, ReportSummary,
+    SanitizeReport, REPORT_SCHEMA_VERSION,
 };
 pub use scanner::{
-    literal_seed_acceptable, MatchLocation, ScanConfig, ScanPattern, ScanProgress, ScanStats,
-    SecretsLoadResult, StreamScanner, MIN_DISCOVERED_LITERAL_LEN,
+    MatchLocation, ScanConfig, ScanPattern, ScanProgress, ScanStats, SecretsLoadResult,
+    StreamScanner,
 };
 pub use secrets::{
-    decrypt_secrets, encrypt_secrets, entries_to_patterns, extract_allow_patterns,
-    load_encrypted_secrets, load_plaintext_secrets, load_secrets_auto, looks_encrypted,
+    decrypt_secrets, encrypt_secrets, entries_to_patterns, load_secrets_auto, looks_encrypted,
     parse_category, parse_secrets, serialize_secrets, AutoLoadedSecrets, PatternCompileResult,
     SecretEntry, SecretsFormat,
 };
-pub use store::{record_mapped, MappedValues, MappingStore, StoreSnapshot};
+pub use store::{MappedValues, MappingStore, StoreSnapshot};
 pub use strategy::{
     CategoryAwareStrategy, EntropyMode, FakeIp, HmacHash, PreserveLength, RandomString, RandomUuid,
     Strategy, StrategyGenerator,
 };
 pub use strip_values::strip_values_from_text;
+
+/// Items the `scour-secrets` binary, tests and fuzz targets share with the
+/// library. Not part of the public API: no SemVer guarantees, may change
+/// or disappear in any release.
+#[doc(hidden)]
+pub mod __internal {
+    pub use crate::builtin_rules::private_key_entries;
+    pub use crate::entropy::{merge_entropy_counts, shannon_entropy, ENTROPY_DELIMITERS};
+    pub use crate::generator::DETERMINISTIC_MIN_SAME_LENGTH;
+    pub use crate::pipeline::{record_field_edits, DISCOVERED_LABEL_PREFIX};
+    #[cfg(feature = "structured")]
+    pub use crate::processor::{csv_proc::CsvProcessor, xml_proc::XmlProcessor};
+    pub use crate::processor::{
+        env_proc::EnvProcessor, ini_proc::IniProcessor, json_proc::JsonProcessor,
+        key_value::KeyValueProcessor, toml_proc::TomlProcessor, yaml_proc::YamlProcessor,
+    };
+    pub use crate::scanner::{literal_seed_acceptable, MIN_DISCOVERED_LITERAL_LEN};
+    pub use crate::secrets::{
+        derive_key_argon2, extract_allow_patterns, load_encrypted_secrets, load_plaintext_secrets,
+        parse_category, PatternCompileResult,
+    };
+    pub use crate::store::record_mapped;
+}

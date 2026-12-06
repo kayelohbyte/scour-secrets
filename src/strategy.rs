@@ -209,7 +209,7 @@ impl ReplacementGenerator for StrategyGenerator {
     }
 
     /// Fresh entropy per attempt for the first
-    /// [`SAME_LENGTH_ATTEMPTS`](crate::generator::SAME_LENGTH_ATTEMPTS)
+    /// `SAME_LENGTH_ATTEMPTS` (4)
     /// retries (a strategy may still map them to one output), then the
     /// attempt-0 replacement with a `-<attempt>` suffix, which is always new.
     fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
@@ -462,7 +462,9 @@ impl Strategy for PreserveLength {
 /// HMAC-SHA256 hash strategy — deterministic by construction.
 ///
 /// Unlike the other strategies, `HmacHash` carries its own 32-byte key and
-/// computes `HMAC-SHA256(key, original)` directly. The caller-provided
+/// computes `HMAC-SHA256(key, category_tag || 0x00 || original)` directly,
+/// as [`HmacGenerator`](crate::HmacGenerator) does: the same value in two
+/// categories gets unrelated hashes. The caller-provided
 /// entropy is **ignored**. This makes the output deterministic regardless
 /// of the [`EntropyMode`] used by [`StrategyGenerator`].
 ///
@@ -499,11 +501,13 @@ impl Strategy for HmacHash {
         "hmac_hash"
     }
 
-    fn replace(&self, _category: &Category, original: &str, _entropy: &[u8; 32]) -> String {
+    fn replace(&self, category: &Category, original: &str, _entropy: &[u8; 32]) -> String {
         use std::fmt::Write;
 
         type HmacSha256 = Hmac<Sha256>;
         let mut mac = HmacSha256::new_from_slice(&self.key).expect("HMAC accepts any key length");
+        mac.update(category.domain_tag_hmac().as_bytes());
+        mac.update(b"\x00");
         mac.update(original.as_bytes());
         let result = mac.finalize();
         let hash_bytes: [u8; 32] = {
@@ -753,6 +757,14 @@ mod tests {
         let b = s.replace(&Category::AuthToken, "secret", &[0xFF; 32]);
         // Entropy is ignored — result depends only on key + original.
         assert_eq!(a, b, "HmacHash must ignore entropy");
+    }
+
+    #[test]
+    fn hmac_hash_separates_categories() {
+        let s = HmacHash::new([42u8; 32]);
+        let token = s.replace(&Category::AuthToken, "shared", &[0u8; 32]);
+        let host = s.replace(&Category::Hostname, "shared", &[0u8; 32]);
+        assert_ne!(token, host, "a value must not hash alike across categories");
     }
 
     #[test]

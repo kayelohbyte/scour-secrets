@@ -157,7 +157,44 @@ type InnerMap = DashMap<ZeroizingString, (CompactString, usize)>;
 /// produces the same output within a run). There is no reverse map,
 /// no journal, and no persistence — replacements are one-way only.
 ///
-/// See the [module-level documentation](self) for concurrency and memory details.
+/// # Concurrency Model
+///
+/// The store uses [`dashmap::DashMap`] — a concurrent hash map with shard-level
+/// locking (default 64 shards). This gives us:
+///
+/// - **Lock-free reads** for lookups of already-mapped values.
+/// - **Shard-level write locks** that are held only while inserting a new entry.
+///   With 64 shards and 8–16 threads, the probability of two threads contending
+///   on the same shard is very low.
+/// - **Atomic get-or-insert** via the `entry()` API, which prevents TOCTOU races
+///   and guarantees first-writer-wins semantics.
+///
+/// # Structure
+///
+/// The forward map is two-level: `Category → original → sanitized`.
+///
+/// ```text
+/// DashMap<Category, Arc<DashMap<ZeroizingString, (CompactString, usize)>>>
+///    outer (~20 entries, always hot in cache)
+///               └── inner (one per category, holds the actual values)
+/// ```
+///
+/// This lets the fast-path read call `inner.get(original: &str)` without
+/// constructing a temporary `String`, because `ZeroizingString: Borrow<str>`.
+/// For files where the same value appears thousands of times, this eliminates
+/// thousands of `malloc`/`free` cycles on the hot path.
+///
+/// Replacements are **one-way only** — there is no reverse map, no mapping
+/// file, and no restore capability.
+///
+/// # Memory Characteristics
+///
+/// At 10M unique values with average key length 20 bytes and average value
+/// length 30 bytes:
+/// - Forward map: 10M × (20 + 30 + ~120 DashMap overhead) ≈ 1.7 GB
+/// - **Total: ~1.7 GB** — acceptable for server workloads.
+///
+/// An optional `capacity_limit` can be set to prevent unbounded growth.
 pub struct MappingStore {
     /// `category → original → (sanitized, insertion_index)`
     ///
@@ -412,6 +449,8 @@ impl MappingStore {
                 .clone(),
         };
 
+        let shared = self.opaque_shared(category, original);
+
         if let Some(limit) = self.capacity_limit {
             // Atomically reserve a capacity slot *before* generating the value.
             // This eliminates the TOCTOU race where multiple threads pass the
@@ -453,7 +492,10 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     was_inserted = true;
-                    (self.adopt_or_claim(category, original), insertion_index)
+                    (
+                        self.adopt_or_claim(category, original, shared),
+                        insertion_index,
+                    )
                 })
                 .value()
                 .0
@@ -472,7 +514,10 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     let insertion_index = self.len.fetch_add(1, Ordering::AcqRel);
-                    (self.adopt_or_claim(category, original), insertion_index)
+                    (
+                        self.adopt_or_claim(category, original, shared),
+                        insertion_index,
+                    )
                 })
                 .value()
                 .0
@@ -533,14 +578,45 @@ impl MappingStore {
     }
 
     /// The replacement for a value being recorded: the one an unrecorded
-    /// mapping already gave it, else a newly claimed one.
-    fn adopt_or_claim(&self, category: &Category, original: &str) -> CompactString {
+    /// mapping already gave it, else `shared` (see
+    /// [`Self::opaque_shared`]), else a newly claimed one.
+    fn adopt_or_claim(
+        &self,
+        category: &Category,
+        original: &str,
+        shared: Option<CompactString>,
+    ) -> CompactString {
         if let Some(map) = self.unrecorded.get(category) {
             if let Some(existing) = map.value().get(original) {
                 return existing.value().clone();
             }
         }
+        if let Some(replacement) = shared {
+            self.taken_set(category).insert(replacement.clone());
+            return replacement;
+        }
         self.claim_replacement(category, original)
+    }
+
+    /// For an opaque value ([`Category::is_opaque`]), the replacement it
+    /// already has under another opaque category, so one secret found under
+    /// two labels (a `password` field and a `password=` pattern) gets one
+    /// token. A deterministic generator derives the same token for both
+    /// anyway; this makes random mode agree. Looked up before the caller
+    /// takes an entry lock: holding one while reading another category's
+    /// map could deadlock against a thread doing the reverse.
+    fn opaque_shared(&self, category: &Category, original: &str) -> Option<CompactString> {
+        if !category.is_opaque() {
+            return None;
+        }
+        let maps: Vec<Arc<InnerMap>> = self
+            .forward
+            .iter()
+            .filter(|e| e.key() != category && e.key().is_opaque())
+            .map(|e| Arc::clone(e.value()))
+            .collect();
+        maps.iter()
+            .find_map(|m| m.get(original).map(|e| e.value().0.clone()))
     }
 
     /// Generate a replacement for `original` that no other value of
@@ -1259,5 +1335,29 @@ mod tests {
             .get_or_insert(&Category::Hostname, "prod.corp.com")
             .unwrap();
         assert_ne!(result.as_str(), "prod.corp.com");
+    }
+
+    #[test]
+    fn one_opaque_secret_gets_one_token_across_labels() {
+        for store in [
+            MappingStore::new(Arc::new(RandomGenerator::new()), None),
+            MappingStore::new(Arc::new(HmacGenerator::new([7u8; 32])), None),
+        ] {
+            let pw = Category::Custom("password".into());
+            let a = store.get_or_insert(&pw, "Hunter2Hunter2xx").unwrap();
+            let b = store
+                .get_or_insert(&Category::AuthToken, "Hunter2Hunter2xx")
+                .unwrap();
+            let c = store
+                .get_or_insert(&Category::Custom("credential".into()), "Hunter2Hunter2xx")
+                .unwrap();
+            assert_eq!(a, b);
+            assert_eq!(a, c);
+            // Format-bearing categories stay separate.
+            let host = store
+                .get_or_insert(&Category::Hostname, "Hunter2Hunter2xx")
+                .unwrap();
+            assert_ne!(a, host);
+        }
     }
 }

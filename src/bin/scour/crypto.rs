@@ -3,8 +3,8 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-use scour_secrets::secrets::{decrypt_secrets, encrypt_secrets, parse_secrets, SecretsFormat};
 use scour_secrets::{atomic_write, atomic_write_private};
+use scour_secrets::{decrypt_secrets, encrypt_secrets, parse_secrets, SecretsFormat};
 
 use crate::cli_args::{Cli, DecryptArgs, EncryptArgs};
 

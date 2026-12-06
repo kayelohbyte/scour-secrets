@@ -117,7 +117,14 @@ fn run() -> Result<(), (String, i32)> {
         })
         .collect::<Result<HashMap<_, _>, _>>()?;
 
-    let cli = Cli::parse_from(std::iter::once(OsString::from("scour-secrets")).chain(cleaned_args));
+    let cli =
+        Cli::try_parse_from(std::iter::once(OsString::from("scour-secrets")).chain(cleaned_args))
+            .unwrap_or_else(|e| {
+                // Exit 2 means "matches found"; a usage error must not look
+                // like one, so it exits 1 (help and --version still exit 0).
+                let _ = e.print();
+                process::exit(if e.use_stderr() { 1 } else { 0 });
+            });
 
     // Sanitize runs (default mode and `scan`) start logging themselves, once
     // the settings layers are merged; every other command starts it here.

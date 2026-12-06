@@ -88,7 +88,9 @@ replacement  = HMAC-SHA256(seed, category_tag || "\x00" || plaintext_value)
   password + same salt + same value → same replacement across runs.
 - The seed is zeroized on `HmacGenerator` drop.
 - Category `domain_tag_hmac()` provides domain separation so e.g. an email
-  `"alice"` and a hostname `"alice"` produce different replacements.
+  `"alice"` and a hostname `"alice"` produce different replacements. Opaque
+  secrets (`auth_token` and every `custom:<tag>`) share one domain, so one
+  secret found under two labels gets one token.
 
 ### Seed salt (per-install by default)
 

@@ -63,42 +63,6 @@ pub(crate) fn has_stdin_input(cli: &Cli) -> bool {
     cli.input.is_empty() || cli.input.iter().any(|p| p.as_os_str() == "-")
 }
 
-/// Returns `true` when stdin is an OS-level pipe (FIFO).
-///
-/// On Unix we check `S_IFIFO` via fstat so that redirected regular files and
-/// /dev/null are not mistaken for pipes.
-///
-/// On non-Unix platforms (Windows) we return `false` unconditionally.  The
-/// only safe Win32 alternative is `GetFileType == FILE_TYPE_PIPE`, which
-/// requires unsafe code and a new dependency; staying with `!is_terminal()`
-/// is too broad — it matches the NUL handle inherited from cargo-test, which
-/// caused single-file input + `-o file` to be misclassified as multi-input
-/// and the output path to be created as a directory, breaking integration
-/// tests on Windows CI.
-///
-/// The trade-off is that `echo data | scour-secrets file.log -o out` (a pipe
-/// combined with a positional file) no longer auto-detects stdin as a
-/// second input on Windows.  Users who want that behavior must add an
-/// explicit `-` token: `echo data | scour-secrets - file.log -o out`.  The
-/// common cases — solo stdin (`echo data | sanitize`) and solo file
-/// (`scour-secrets file.log`) — are unaffected.
-#[cfg(unix)]
-fn stdin_is_pipe() -> bool {
-    use nix::sys::stat::fstat;
-    use std::os::unix::io::AsRawFd;
-    fstat(io::stdin().as_raw_fd())
-        .map(|s| {
-            nix::sys::stat::SFlag::from_bits_truncate(s.st_mode)
-                .contains(nix::sys::stat::SFlag::S_IFIFO)
-        })
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn stdin_is_pipe() -> bool {
-    false
-}
-
 /// Returns file-path inputs, excluding explicit stdin markers ("-").
 pub(crate) fn file_inputs(cli: &Cli) -> Vec<&PathBuf> {
     cli.input.iter().filter(|p| p.as_os_str() != "-").collect()
@@ -375,9 +339,9 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
         return Err("stdin marker '-' can be specified at most once".into());
     }
 
-    // --in-place never reads stdin, even when it is a pipe (git hooks).
-    let has_piped_stdin = explicit_stdin_count == 0 && !cli.in_place && stdin_is_pipe();
-
+    // With input paths, stdin is read only when `-` is one of them: a pipe
+    // the caller left open (a CI step, a git hook, `find | while read`) is
+    // not an input, and every OS behaves the same.
     if cli.input.is_empty() {
         return Ok(vec![InputTarget::Stdin {
             output: cli.output.clone(),
@@ -463,7 +427,13 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
         }
     }
 
-    let multi_input = expanded.len() + explicit_stdin_count + (has_piped_stdin as usize) > 1;
+    let multi_input = expanded.len() + explicit_stdin_count > 1;
+    if multi_input && !cli.in_place && cli.output.as_deref() == Some(Path::new("-")) {
+        return Err(
+            "--output - writes one input to stdout; give --output a directory for several inputs"
+                .into(),
+        );
+    }
     let mut used_outputs = HashSet::new();
     let mut units = Vec::new();
 
@@ -569,7 +539,7 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
         });
     }
 
-    if explicit_stdin_count > 0 || has_piped_stdin {
+    if explicit_stdin_count > 0 {
         let stdin_out = if multi_input {
             Some(
                 output_dir

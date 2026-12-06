@@ -329,9 +329,9 @@ cargo add scour-secrets
 ```
 
 ```rust
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
 use std::sync::Arc;
 
 // Deterministic generator seeded with a fixed 32-byte key.
@@ -348,7 +348,7 @@ let again = store.get_or_insert(&Category::Email, "alice@corp.com").unwrap();
 assert_eq!(sanitized, again);
 ```
 
-See [Library API Reference](docs/api-reference.md) for the full module-by-module API.
+See [Library API Reference](docs/api-reference.md) for the full API, all of it at the crate root.
 
 ### Feature flags
 
@@ -368,7 +368,7 @@ scour-secrets = { version = "0.17", default-features = false, features = ["archi
 |---------|----------|---------|
 | `cli` *(default)* | `clap`, `ureq`, `walkdir`, `ctrlc`, `rpassword`, `tracing-subscriber` | The `scour-secrets` binary; implies `archive` + `structured` |
 | `archive` *(default)* | `zip`, `tar`, `flate2` | `ArchiveProcessor` (zip / tar / tar.gz) |
-| `structured` *(default)* | `csv`, `csv-core`, `quick-xml` | `CsvProcessor` and `XmlProcessor` |
+| `structured` *(default)* | `csv`, `csv-core`, `quick-xml` | the `csv` and `xml` processors |
 
 JSON, YAML, TOML, INI, `.env`, key-value, log-line, and command-output processing — plus the regex/literal streaming scanner — are always built. The format-preserving structured editors parse with small byte-span crates (`jiter` for JSON/JSONL, `saphyr-parser` for YAML, `toml_edit` for TOML); these are always on and not behind a feature flag.
 
@@ -399,7 +399,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and mitigations.
 | [Structured Processing](docs/structured-processing.md) | `--profile` usage, field patterns, two-phase pipeline, format preservation, and processor options. |
 | [Supported Categories](docs/categories.md) | All 18 built-in replacement categories with strategies and examples, plus custom categories. |
 | [Pluggable Strategies](docs/strategies.md) | The `Strategy` trait, 6 built-in strategies, and guide to writing custom strategies. |
-| [Library API Reference](docs/api-reference.md) | Module-by-module public API tables. |
+| [Library API Reference](docs/api-reference.md) | Public API tables, grouped by area. |
 | [LLM Prompt Generation](docs/llm.md) | `--llm` templates, endpoint streaming, and prompt assembly from sanitized output. |
 | [Log Context Extraction](docs/log-context.md) | `--extract-context`: keyword-windowed log snippets from sanitized files. |
 | [Value Stripping](docs/strip-values.md) | `--strip-values`: keep keys, drop values from key-value configs. |
@@ -409,6 +409,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and mitigations.
 | [Architecture](ARCHITECTURE.md) | Internal architecture, data flow, module map, concurrency model, and streaming design. |
 | [Security](SECURITY.md) | Security properties, threat mitigations, encryption details, and zeroization strategy. |
 | [Contributing](CONTRIBUTING.md) | Build instructions, test suite, fuzz targets, linting, and PR guidelines. |
+| [Stability](STABILITY.md) | What SemVer covers: flags, exit codes, file formats, output schemas, library API. |
 | [Roadmap](ROADMAP.md) | Stability posture, path to 1.0, and deliberately deferred features. |
 | [Changelog](CHANGELOG.md) | Release history and version notes. |
 
@@ -434,7 +435,7 @@ Do not open a public issue for security-sensitive findings. Report privately via
 
 ## Stability
 
-This project follows [Semantic Versioning](https://semver.org/). As of 0.8.0, the public library API and CLI interface are considered stable. Breaking changes will be avoided but may occur in minor releases until 1.0.0.
+This project follows [Semantic Versioning](https://semver.org/). [STABILITY.md](STABILITY.md) says what that covers from 1.0: flags, exit codes, file formats, the report and findings schemas, the library API (the crate root) and the MCP tools. Before 1.0, breaking changes may still land in minor releases.
 
 The MSRV is **1.89** (stable toolchain), declared under `rust-version` in `Cargo.toml` and enforced in CI. **MSRV policy:** raising the MSRV is treated as a **minor** version bump (noted in the changelog), not a breaking change, and it is only raised when a dependency or a required language feature makes it necessary.
 

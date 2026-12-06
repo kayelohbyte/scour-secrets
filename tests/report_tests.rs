@@ -8,12 +8,12 @@
 //! - Large-file and multi-file aggregation
 //! - Report + scanner end-to-end integration
 
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::report::{FileReport, ReportBuilder, ReportMetadata};
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::store::MappingStore;
-use std::collections::HashMap;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::{FileReport, ReportBuilder, ReportMetadata};
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -246,7 +246,7 @@ fn report_json_structure_complete() {
     fr.replacements = 5;
     fr.bytes_processed = 2048;
     fr.bytes_output = 2200;
-    fr.pattern_counts = HashMap::from([("email".into(), 3u64), ("hostname".into(), 2)]);
+    fr.pattern_counts = BTreeMap::from([("email".into(), 3u64), ("hostname".into(), 2)]);
     builder.record_file(fr);
     let report = builder.finish();
     let json = report.to_json_pretty().unwrap();

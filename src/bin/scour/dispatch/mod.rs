@@ -5,15 +5,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tracing::{info, warn};
 
-use scour_secrets::secrets::{
-    decrypt_secrets, encrypt_secrets, looks_encrypted, parse_secrets, serialize_secrets,
-    SecretEntry, SecretsFormat,
-};
 use scour_secrets::{
     atomic_write, atomic_write_private, extract_context, extract_context_reader, ArchiveFilter,
     ArchiveFormat, ArchiveProcessor, ArchiveProgress, AtomicFileWriter, ContentPipeline,
     EntryCallback, FileReport, FileTypeProfile, LlmEntry, LogContextConfig, LogContextResult,
     MappingStore, Processor, ProcessorRegistry, ReportBuilder, ScanStats, StreamScanner,
+};
+use scour_secrets::{
+    decrypt_secrets, encrypt_secrets, looks_encrypted, parse_secrets, serialize_secrets,
+    SecretEntry, SecretsFormat,
 };
 use zeroize::Zeroizing;
 
@@ -66,7 +66,7 @@ pub(crate) struct FileProcessor<'a> {
     pub(crate) augmented: Option<&'a Arc<StreamScanner>>,
 }
 
-use scour_secrets::entropy::merge_entropy_counts;
+use scour_secrets::__internal::merge_entropy_counts;
 
 impl<'a> FileProcessor<'a> {
     /// The scanner for content that skips the structured pass.
@@ -76,15 +76,11 @@ impl<'a> FileProcessor<'a> {
 
     /// The shared per-content pipeline for this run.
     pub(crate) fn pipeline(&self) -> ContentPipeline<'a> {
-        ContentPipeline {
-            scanner: self.scanner,
-            registry: self.registry,
-            store: self.store,
-            profiles: self.profiles,
-            fallback_profiles: self.fallback_profiles,
-            entropy_configs: self.entropy_configs.as_slice(),
-            strict: self.cli.strict,
-        }
+        ContentPipeline::new(self.scanner, self.registry, self.store)
+            .with_profiles(self.profiles)
+            .with_fallback_profiles(self.fallback_profiles)
+            .with_entropy_configs(self.entropy_configs.as_slice())
+            .with_strict(self.cli.strict)
     }
 }
 
@@ -219,12 +215,12 @@ fn scan_with_locations<R, W>(
     total_bytes: Option<u64>,
     progress_cb: impl FnMut(&scour_secrets::ScanProgress),
     max_locations: usize,
-) -> Result<(ScanStats, Vec<scour_secrets::scanner::MatchLocation>, bool), String>
+) -> Result<(ScanStats, Vec<scour_secrets::MatchLocation>, bool), String>
 where
     R: std::io::Read,
     W: std::io::Write,
 {
-    let mut locations: Vec<scour_secrets::scanner::MatchLocation> = Vec::new();
+    let mut locations: Vec<scour_secrets::MatchLocation> = Vec::new();
     let mut truncated = false;
     let stats = scanner
         .scan_reader_with_callbacks(reader, writer, total_bytes, progress_cb, |loc| {
@@ -368,7 +364,7 @@ pub(crate) fn structured_base_bytes(
     input_bytes: &[u8],
     filename: &str,
     fp: &FileProcessor,
-) -> Result<Option<scour_secrets::pipeline::StructuredOutput>, String> {
+) -> Result<Option<scour_secrets::StructuredOutput>, String> {
     fp.pipeline()
         .structured_base(input_bytes, filename)
         .map_err(|e| format!("structured processing failed: {e}"))
@@ -380,7 +376,7 @@ pub(crate) fn structured_base_bytes(
 fn build_format_preserving_scanner(
     fp: &FileProcessor,
     mapped: &scour_secrets::MappedValues,
-) -> Result<StreamScanner, scour_secrets::error::SanitizeError> {
+) -> Result<StreamScanner, scour_secrets::SanitizeError> {
     if fp.full_store_pass {
         let whole = scour_secrets::MappedValues::whole_store(fp.store);
         fp.pipeline().format_preserving_scanner(&whole)
@@ -465,7 +461,9 @@ pub(crate) fn save_discovered_secrets(
         // Never persist a literal the format-preserving scanner would itself
         // reject (length floor + pure-digit shape gate) — a value written
         // here poisons every future run with false positives.
-        .filter(|(_, original, _)| scour_secrets::literal_seed_acceptable(original.as_str()))
+        .filter(|(_, original, _)| {
+            scour_secrets::__internal::literal_seed_acceptable(original.as_str())
+        })
         // Values recorded elsewhere (the shared secrets file, when the
         // write-back is redirected to a handoff overlay) are not new.
         .filter(|(_, original, _)| !skip_patterns.is_some_and(|s| s.contains(original.as_str())))

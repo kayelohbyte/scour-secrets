@@ -4,10 +4,10 @@
 //! arbitrary inputs, not just hand-crafted examples.
 
 use proptest::prelude::*;
-use scour_secrets::category::Category;
-use scour_secrets::generator::{HmacGenerator, ReplacementGenerator};
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::MappingStore;
+use scour_secrets::{HmacGenerator, ReplacementGenerator};
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
 use std::sync::Arc;
 
 /// Arbitrary `Category` generator for proptest.
@@ -212,7 +212,7 @@ proptest! {
     ) {
         let gen = HmacGenerator::new(seed);
         let out = gen.generate(&cat, &input);
-        if input.len() < scour_secrets::generator::DETERMINISTIC_MIN_SAME_LENGTH {
+        if input.len() < scour_secrets::__internal::DETERMINISTIC_MIN_SAME_LENGTH {
             prop_assert!(
                 out.starts_with("__SANITIZED_") && out.len() == "__SANITIZED___".len() + 16,
                 "short {:?} input must get a wide token: {}", cat, out,

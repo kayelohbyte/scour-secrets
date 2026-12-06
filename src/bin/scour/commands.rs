@@ -4,10 +4,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
-use scour_secrets::secrets::{parse_secrets, SecretsFormat};
 use scour_secrets::{
     atomic_write, DEFAULT_ARCHIVE_DEPTH, DEFAULT_CONTEXT_LINES, DEFAULT_MAX_MATCHES,
 };
+use scour_secrets::{parse_secrets, SecretsFormat};
 
 use crate::apps::load_app_bundle;
 use crate::cli_args::{
@@ -113,10 +113,10 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
 }
 
 pub(crate) fn run_test_pattern(args: &TestPatternArgs) -> Result<(), (String, i32)> {
-    let mut entries: Vec<scour_secrets::secrets::SecretEntry> = Vec::new();
+    let mut entries: Vec<scour_secrets::SecretEntry> = Vec::new();
 
     for p in &args.patterns {
-        entries.push(scour_secrets::secrets::SecretEntry::new(
+        entries.push(scour_secrets::SecretEntry::new(
             p.clone(),
             "regex",
             "auth_token",
@@ -358,7 +358,7 @@ pub(crate) fn run_test_pattern(args: &TestPatternArgs) -> Result<(), (String, i3
 }
 
 pub(crate) fn run_test_allow(args: &TestAllowArgs) -> Result<(), (String, i32)> {
-    use scour_secrets::allowlist::AllowlistMatcher;
+    use scour_secrets::AllowlistMatcher;
 
     let result = AllowlistMatcher::new(args.allow.clone());
     for w in &result.warnings {

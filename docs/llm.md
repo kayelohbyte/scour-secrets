@@ -27,7 +27,7 @@ Sanitized bytes are embedded directly in `<content name="…">` blocks. Use when
 piping output to an LLM without writing files to disk.
 
 ```rust
-use scour_secrets::llm::{format_llm_prompt, LlmEntry};
+use scour_secrets::{format_llm_prompt, LlmEntry};
 
 let entries: Vec<LlmEntry> = vec![
     ("app.log".to_string(), b"INFO start\nERROR disk full\n".to_vec()),
@@ -43,7 +43,7 @@ Use with `--output` when file sets are large and an agentic LLM should read
 them via its own tools rather than consuming them inline.
 
 ```rust
-use scour_secrets::llm::{format_llm_prompt_reference, LlmPathEntry};
+use scour_secrets::{format_llm_prompt_reference, LlmPathEntry};
 use std::path::PathBuf;
 
 let entries: Vec<LlmPathEntry> = vec![

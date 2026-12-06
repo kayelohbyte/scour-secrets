@@ -14,13 +14,13 @@
 
 #![cfg(feature = "archive")]
 
-use scour_secrets::category::Category;
-use scour_secrets::generator::HmacGenerator;
-use scour_secrets::processor::archive::{ArchiveFilter, ArchiveFormat, ArchiveProcessor};
-use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
-use scour_secrets::processor::registry::ProcessorRegistry;
-use scour_secrets::scanner::{ScanConfig, ScanPattern, StreamScanner};
-use scour_secrets::store::MappingStore;
+use scour_secrets::Category;
+use scour_secrets::HmacGenerator;
+use scour_secrets::MappingStore;
+use scour_secrets::ProcessorRegistry;
+use scour_secrets::{ArchiveFilter, ArchiveFormat, ArchiveProcessor};
+use scour_secrets::{FieldRule, FileTypeProfile};
+use scour_secrets::{ScanConfig, ScanPattern, StreamScanner};
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
@@ -888,8 +888,8 @@ fn nested_archive_custom_depth_limit() {
     };
     let outer_zip = make_zip(&[("l1.tar.gz", &l1_tar_gz)]);
 
-    let gen = Arc::new(scour_secrets::generator::HmacGenerator::new([99u8; 32]));
-    let store = Arc::new(scour_secrets::store::MappingStore::new(gen, None));
+    let gen = Arc::new(scour_secrets::HmacGenerator::new([99u8; 32]));
+    let store = Arc::new(scour_secrets::MappingStore::new(gen, None));
     let patterns = vec![ScanPattern::from_literal(
         "TOP_SECRET_KEY_12345",
         Category::Custom("api_key".into()),
@@ -897,14 +897,10 @@ fn nested_archive_custom_depth_limit() {
     )
     .unwrap()];
     let scanner = Arc::new(
-        scour_secrets::scanner::StreamScanner::new(
-            patterns,
-            Arc::clone(&store),
-            ScanConfig::default(),
-        )
-        .unwrap(),
+        scour_secrets::StreamScanner::new(patterns, Arc::clone(&store), ScanConfig::default())
+            .unwrap(),
     );
-    let registry = Arc::new(scour_secrets::processor::registry::ProcessorRegistry::with_builtins());
+    let registry = Arc::new(scour_secrets::ProcessorRegistry::with_builtins());
     let proc = ArchiveProcessor::new(registry, scanner, store, vec![]).with_max_depth(7);
 
     let reader = Cursor::new(outer_zip);

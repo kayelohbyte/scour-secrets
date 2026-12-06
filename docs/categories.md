@@ -18,7 +18,7 @@ There are three exceptions:
 | `ipv4` | Preserve dots; replace each digit with a deterministic digit (may produce octets > 255) | `192.168.1.1` → `837.042.9.3` |
 | `ipv6` | Preserve colons and `::` structure; replace hex digits | `fd00:abcd::1` → `e2a7:93f1::8` |
 | `mac_address` | Preserve `:` or `-` separators; replace hex digits | `AA:BB:CC:DD:EE:FF` → `3f:a7:92:c1:8e:d4` |
-| `hostname` | Preserve domain suffix (from first `.`); fill prefix with hex to match length | `db-prod-01.internal` → `a1b2c3d4e5.internal` |
+| `hostname` | Keep at most the final two labels (one for a two-label name, none if the last label is numeric); fill the rest with hex to match length | `db01.corp.example.com` → `1dd4dbf20.example.com` |
 | `container_id` | Replace hex digits deterministically | `a1b2c3d4e5f6` → `3fa792c18ed4` |
 | `uuid` | Preserve `-` dashes; replace hex digits | `550e8400-e29b-41d4-a716-446655440000` → `3fa79c12-8ed4-b1a7-290c-e18d43fa7b92` |
 | `jwt` | Preserve `.` separators; replace base64url characters | `eyJhbG.eyJzdW.SflKxw` → `Rk3pA7.x9Qm2B.Hn4dYc` |
@@ -31,6 +31,23 @@ There are three exceptions:
 | `aws_arn` | Preserve `:` and `/` separators; replace content segments with hex | `arn:aws:iam::123456789012:user/admin` → `arn:3fa:792::c18ed43fa792:3fa7/92c18` |
 | `azure_resource_id` | Preserve `/` separators and well-known segment names (`subscriptions`, `resourceGroups`, `providers`); replace variable segments | `/subscriptions/550e8400/resourceGroups/rg-prod` → `/subscriptions/3fa792c1/resourceGroups/8ed43fa7` |
 | `custom:<tag>` | `__SANITIZED_<hex>__` wrapper, padded/truncated to match length; short inputs use bare hex | `sk-proj-abc123secret` → `__SANITIZED_a1b2__` (20 chars) |
+
+### Hostnames keep their domain
+
+A `hostname` replacement keeps the final two labels, the organisation and
+its top-level domain, and replaces the rest: `db01.corp.example.com`
+becomes `1dd4dbf20.example.com`. The middle labels (a tenant, an
+environment, a region) are replaced, because they often identify more than
+the domain does. A two-label name such as `db01.internal` keeps only
+`.internal`, a single label keeps nothing, and a name whose last label is
+all digits keeps nothing, since it is probably part of an IP address.
+
+The output stays plausible and still groups hosts by organisation, which is
+what log analysis usually needs. The cost is that the organisation's domain
+stays visible. If that domain is itself sensitive, give the pattern that
+finds the hostname a `custom:` category in your secrets file: a custom
+replacement covers the whole value. This default is part of the 1.x output
+format (see [STABILITY.md](../STABILITY.md)).
 
 ## Adding Custom Categories
 
@@ -45,6 +62,6 @@ Any category string that does not match a built-in name is treated as a custom c
 }
 ```
 
-Custom categories produce replacements in the format `__SANITIZED_<hex>__`, where the hex portion is sized so the total replacement length matches the original. The category tag (`project_code` in this example) participates in HMAC domain separation, so the same plaintext value under different custom tags produces different replacements. For originals shorter than 14 characters (the `__SANITIZED_` + `__` overhead), bare hex is used instead.
+Custom categories produce replacements in the format `__SANITIZED_<hex>__`, where the hex portion is sized so the total replacement length matches the original. Custom categories and `auth_token` share one HMAC domain: the same secret under `custom:password`, `custom:project_code` or `auth_token` gets the same replacement, so a password found by a field rule and by a `password=` pattern stays one token. Format-bearing categories (email, hostname, IP, …) each keep their own domain. For originals shorter than 14 characters (the `__SANITIZED_` + `__` overhead), bare hex is used instead.
 
 Category strings without the `custom:` prefix that do not match a built-in name (`email`, `name`, `phone`, `ipv4`, `ipv6`, `credit_card`, `ssn`, `hostname`, `mac_address`, `container_id`, `uuid`, `jwt`, `auth_token`, `file_path`, `windows_sid`, `url`, `aws_arn`, `azure_resource_id`) are also routed to the custom formatter.

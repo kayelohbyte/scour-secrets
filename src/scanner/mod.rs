@@ -197,10 +197,10 @@ impl ScanScratch {
 /// # Usage
 ///
 /// ```rust
-/// use scour_secrets::scanner::{StreamScanner, ScanPattern, ScanConfig};
-/// use scour_secrets::category::Category;
-/// use scour_secrets::generator::HmacGenerator;
-/// use scour_secrets::store::MappingStore;
+/// use scour_secrets::{StreamScanner, ScanPattern, ScanConfig};
+/// use scour_secrets::Category;
+/// use scour_secrets::HmacGenerator;
+/// use scour_secrets::MappingStore;
 /// use std::sync::Arc;
 ///
 /// // 1. Build the replacement store.

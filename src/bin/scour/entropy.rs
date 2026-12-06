@@ -3,12 +3,13 @@
 //! `entropy_scan_bytes`) lives in the library so the archive processor can
 //! run the same pass on archive entries.
 
-use scour_secrets::secrets::{parse_category, SecretEntry};
+use scour_secrets::{parse_category, SecretEntry};
 use scour_secrets::{ScanStats, StreamScanner};
 use std::io;
 
-pub(crate) use scour_secrets::entropy::{
-    entropy_scan_bytes, shannon_entropy, EntropyCharset, EntropyConfig, ENTROPY_DELIMITERS,
+pub(crate) use scour_secrets::{
+    __internal::shannon_entropy, __internal::ENTROPY_DELIMITERS, entropy_scan_bytes,
+    EntropyCharset, EntropyConfig,
 };
 
 /// Standard entropy thresholds used for calibration histograms.
@@ -107,16 +108,19 @@ pub(crate) fn entropy_configs_from_entries(entries: &[SecretEntry]) -> Vec<Entro
     entries
         .iter()
         .filter(|e| e.kind == "entropy")
-        .map(|e| EntropyConfig {
-            min_length: e.min_length.unwrap_or(20),
-            max_length: e.max_length.unwrap_or(200),
-            threshold: e.threshold.unwrap_or(4.5),
-            charset: EntropyCharset::parse(e.charset.as_deref().unwrap_or("alphanumeric")),
-            label: e
-                .label
-                .clone()
-                .unwrap_or_else(|| "high_entropy_token".into()),
-            category: parse_category(&e.category),
+        .map(|e| {
+            EntropyConfig::default()
+                .with_length(e.min_length.unwrap_or(20), e.max_length.unwrap_or(200))
+                .with_threshold(e.threshold.unwrap_or(4.5))
+                .with_charset(EntropyCharset::parse(
+                    e.charset.as_deref().unwrap_or("alphanumeric"),
+                ))
+                .with_label(
+                    e.label
+                        .clone()
+                        .unwrap_or_else(|| "high_entropy_token".into()),
+                )
+                .with_category(parse_category(&e.category))
         })
         .collect()
 }
@@ -183,7 +187,7 @@ impl io::Seek for NullSeekWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scour_secrets::secrets::SecretEntry;
+    use scour_secrets::SecretEntry;
     use scour_secrets::{MappingStore, RandomGenerator};
     use std::sync::Arc;
 
@@ -323,22 +327,16 @@ mod tests {
 
     #[test]
     fn histogram_token_too_short_not_counted() {
-        let cfg = EntropyConfig {
-            min_length: 50,
-            ..EntropyConfig::default()
-        };
+        let cfg = EntropyConfig::default().with_length(50, 200);
         let result = entropy_histogram_bytes(b"AKIAIOSFODNN7EXAMPLE", &[cfg]);
         assert_eq!(result[0].total_candidates, 0);
     }
 
     #[test]
     fn histogram_high_entropy_token_bucketed() {
-        let cfg = EntropyConfig {
-            min_length: 20,
-            max_length: 200,
-            threshold: 4.5,
-            ..EntropyConfig::default()
-        };
+        let cfg = EntropyConfig::default()
+            .with_length(20, 200)
+            .with_threshold(4.5);
         let result = entropy_histogram_bytes(b"AKIAIOSFODNN7EXAMPLE", &[cfg]);
         assert!(
             result[0].total_candidates >= 1,
@@ -353,12 +351,9 @@ mod tests {
 
     #[test]
     fn histogram_charset_filters_non_matching_tokens() {
-        let cfg = EntropyConfig {
-            min_length: 3,
-            max_length: 200,
-            charset: EntropyCharset::Hex,
-            ..EntropyConfig::default()
-        };
+        let cfg = EntropyConfig::default()
+            .with_length(3, 200)
+            .with_charset(EntropyCharset::Hex);
         // "hello" contains non-hex chars, "deadbeef" is valid hex
         let result = entropy_histogram_bytes(b"hello deadbeef", &[cfg]);
         // "deadbeef" (8 chars, all hex) should be counted; "hello" should not
@@ -429,10 +424,7 @@ mod tests {
 
     #[test]
     fn scan_bytes_token_too_short_not_replaced() {
-        let cfg = EntropyConfig {
-            min_length: 100,
-            ..EntropyConfig::default()
-        };
+        let cfg = EntropyConfig::default().with_length(100, 200);
         let input = b"AKIAIOSFODNN7EXAMPLE";
         let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();
         assert_eq!(out, input);
@@ -441,12 +433,9 @@ mod tests {
 
     #[test]
     fn scan_bytes_replaces_high_entropy_token() {
-        let cfg = EntropyConfig {
-            min_length: 20,
-            max_length: 200,
-            threshold: 3.5,
-            ..EntropyConfig::default()
-        };
+        let cfg = EntropyConfig::default()
+            .with_length(20, 200)
+            .with_threshold(3.5);
         // 20-char mixed-case+digit token with decent Shannon entropy
         let input = b"token=AKIAIOSFODNN7EXAMPLE end";
         let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();
@@ -460,10 +449,7 @@ mod tests {
 
     #[test]
     fn scan_bytes_preserves_surrounding_text_and_delimiters() {
-        let cfg = EntropyConfig {
-            min_length: 100,
-            ..EntropyConfig::default()
-        };
+        let cfg = EntropyConfig::default().with_length(100, 200);
         let input = b"key=value foo bar\n";
         let (out, _) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();
         assert_eq!(out, input);
@@ -471,13 +457,10 @@ mod tests {
 
     #[test]
     fn scan_bytes_non_matching_charset_not_replaced() {
-        let cfg = EntropyConfig {
-            min_length: 20,
-            max_length: 200,
-            threshold: 3.5,
-            charset: EntropyCharset::Hex,
-            ..EntropyConfig::default()
-        };
+        let cfg = EntropyConfig::default()
+            .with_length(20, 200)
+            .with_threshold(3.5)
+            .with_charset(EntropyCharset::Hex);
         // AKIAIOSFODNN7EXAMPLE contains non-hex chars (G, H, etc.)
         let input = b"AKIAIOSFODNN7EXAMPLE";
         let (out, counts) = entropy_scan_bytes(input, &[cfg], &test_store()).unwrap();

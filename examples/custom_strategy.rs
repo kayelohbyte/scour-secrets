@@ -2,9 +2,9 @@
 //!
 //! Run with: `cargo run --example custom_strategy`
 
-use scour_secrets::category::Category;
-use scour_secrets::store::MappingStore;
-use scour_secrets::strategy::{EntropyMode, Strategy, StrategyGenerator};
+use scour_secrets::Category;
+use scour_secrets::MappingStore;
+use scour_secrets::{EntropyMode, Strategy, StrategyGenerator};
 use std::sync::Arc;
 
 /// A simple strategy that replaces every character with `X`.

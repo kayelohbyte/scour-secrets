@@ -12,8 +12,28 @@ env:
   BINARY_NAME: scour-secrets
 
 jobs:
+  # The tagged commit must pass the test suite before anything is built or
+  # published: CI may not have run on exactly this commit (a tag pushed from
+  # a local branch, or CI disabled for inactivity).
+  test:
+    name: Test before release (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+      - run: cargo test --all-features --locked
+      - run: cargo test --doc --all-features --locked
+
   build:
     name: Build ${{ matrix.target }}
+    needs: [test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
