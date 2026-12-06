@@ -77,7 +77,8 @@ These are breaking: the old spellings are gone, with no alias.
   `exclude_path` silently stopped applying. The run now exits 1 with an
   error naming the file; `show-config` does the same. Set
   `SCOUR_SECRETS_NO_CONFIG=1` or `SCOUR_SECRETS_NO_SETTINGS=1` to skip a
-  file while you fix it.
+  file while you fix it. `SCOUR_SECRETS_CONFIG` naming a file that does not
+  exist is an error too; it used to warn and run without project config.
 
 ### Removed
 
@@ -106,6 +107,10 @@ These are breaking: the old spellings are gone, with no alias.
   now used, and its replacements count under `profile-field`. A field rule
   now replaces its whole value where the rescan used to catch only part of
   it (a gitlab.rb `sentry_dsn` is replaced as a URL, host included).
+  The same output is used when a YAML, JSON or TOML file's in-place edit
+  pass fails: that output is re-serialized, so the file's comments and
+  layout are lost, and a warning naming the file says so. (The rescan
+  used to keep them, at the cost of the leak above.)
 
 - **Password files are checked and read through one handle.** The
   permission check ran on an opened file but the read reopened the path, so

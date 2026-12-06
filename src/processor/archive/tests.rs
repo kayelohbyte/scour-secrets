@@ -251,6 +251,31 @@ fn entropy_skip_is_reported_for_over_cap_entries() {
     entropy_skip_is_reported(Some(STRUCTURED_ENTRY_SIZE + 1));
 }
 
+/// `process_gz` with `--force-text` streams the compressed bytes whatever
+/// their size, so the skip reason must say that, not blame the size cap.
+#[test]
+fn force_text_gz_entropy_skip_names_the_real_reason() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write as _;
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(b"small\n").unwrap();
+    let gz = enc.finish().unwrap();
+
+    let proc = make_archive_processor()
+        .with_force_text(true)
+        .with_strict(true)
+        .with_entropy_configs(vec![crate::EntropyConfig::default()]);
+    let err = proc
+        .process_gz("notes.txt.gz", &gz[..], Vec::new())
+        .expect_err("strict fails when entropy cannot run");
+    let SanitizeError::EntropySkipped { name, reason } = &err else {
+        panic!("unexpected error: {err}");
+    };
+    assert_eq!(name, "notes.txt.gz");
+    assert!(reason.contains("--force-text"), "reason: {reason}");
+    assert!(!reason.contains("256 MiB"), "reason: {reason}");
+}
+
 /// An entry with no size hint used to be read into memory whole before the
 /// structured pass. The read is now bounded by the structured-size limit; an
 /// entry over it streams through the scanner with nothing lost.

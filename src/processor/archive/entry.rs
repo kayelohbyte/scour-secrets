@@ -8,6 +8,9 @@ use super::{
 use crate::error::{Result, SanitizeError};
 use crate::pipeline::ContentPipeline;
 use crate::processor::limits::STRUCTURED_ENTRY_SIZE;
+
+/// Skip reason for an entry streamed because it is over the entropy buffer.
+const OVER_ENTROPY_CAP: &str = "entry over the 256 MiB in-memory cap, streamed without buffering";
 use crate::processor::profile::FileTypeProfile;
 use crate::scanner::ScanStats;
 use std::io::{self, Read, Write};
@@ -260,25 +263,23 @@ impl ArchiveProcessor {
 
         // F-02 fix: stream directly from reader → scanner → writer
         // without buffering the full output.
-        self.scan_streaming(filename, reader, writer, stats)
+        self.scan_streaming(filename, reader, writer, stats, OVER_ENTROPY_CAP)
     }
 
     /// Stream one entry through the scanner without buffering the full
     /// output: reader → scanner → writer, with input/output byte counting.
+    /// Stream an entry through the pattern scanner. Entropy detection needs
+    /// the whole entry in memory, so when it is on this reports the skip with
+    /// `reason`, which says why the caller streamed instead of buffering.
     pub(super) fn scan_streaming(
         &self,
         filename: &str,
         reader: &mut dyn Read,
         writer: &mut dyn Write,
         stats: &mut ArchiveStats,
+        reason: &str,
     ) -> Result<()> {
-        // Entropy needs the whole entry in memory. Callers buffer every entry
-        // that fits the 256 MiB cap when entropy is on, so reaching this with
-        // entropy on means the entry is over that cap.
-        self.pipeline().entropy_skipped(
-            filename,
-            "entry over the 256 MiB in-memory cap, streamed without buffering",
-        )?;
+        self.pipeline().entropy_skipped(filename, reason)?;
         let mut counting_r = CountingReader::new(reader);
         let mut counting_w = CountingWriter::new(writer);
         let scan_stats = self.scanner.scan_reader(&mut counting_r, &mut counting_w)?;
@@ -333,7 +334,7 @@ impl ArchiveProcessor {
         }
         if oversized_hint || compressed.len() as u64 > STRUCTURED_ENTRY_SIZE {
             let mut chained = io::Cursor::new(compressed).chain(reader);
-            return self.scan_streaming(filename, &mut chained, writer, stats);
+            return self.scan_streaming(filename, &mut chained, writer, stats, OVER_ENTROPY_CAP);
         }
 
         // Bounded decode guards against decompression bombs; a decode failure
@@ -351,7 +352,13 @@ impl ArchiveProcessor {
             if !self.entropy_configs.is_empty() {
                 return self.scan_content_with_entropy(filename, &compressed, writer, stats);
             }
-            return self.scan_streaming(filename, &mut &compressed[..], writer, stats);
+            return self.scan_streaming(
+                filename,
+                &mut &compressed[..],
+                writer,
+                stats,
+                OVER_ENTROPY_CAP,
+            );
         };
 
         if depth >= self.max_depth {
@@ -405,7 +412,7 @@ impl ArchiveProcessor {
     ) -> Result<()> {
         if self.entropy_configs.is_empty() {
             let mut chained = io::Cursor::new(content).chain(reader);
-            return self.scan_streaming(filename, &mut chained, writer, stats);
+            return self.scan_streaming(filename, &mut chained, writer, stats, OVER_ENTROPY_CAP);
         }
         let room = (STRUCTURED_ENTRY_SIZE + 1).saturating_sub(content.len() as u64);
         (&mut *reader)
@@ -414,7 +421,7 @@ impl ArchiveProcessor {
             .map_err(|e| SanitizeError::ArchiveError(format!("read entry '{filename}': {e}")))?;
         if content.len() as u64 > STRUCTURED_ENTRY_SIZE {
             let mut chained = io::Cursor::new(content).chain(reader);
-            return self.scan_streaming(filename, &mut chained, writer, stats);
+            return self.scan_streaming(filename, &mut chained, writer, stats, OVER_ENTROPY_CAP);
         }
         self.scan_content_with_entropy(filename, &content, writer, stats)
     }

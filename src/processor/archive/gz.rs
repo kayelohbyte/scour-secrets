@@ -41,8 +41,13 @@ impl ArchiveProcessor {
                     0,
                 )?;
             }
-            _ => {
-                self.scan_streaming(name, &mut reader, &mut writer, &mut stats)?;
+            inner => {
+                let reason = if inner.is_some() {
+                    "--force-text scans the compressed .gz bytes as a stream"
+                } else {
+                    "not a .gz name, scanned as a raw stream"
+                };
+                self.scan_streaming(name, &mut reader, &mut writer, &mut stats, reason)?;
             }
         }
         stats.files_processed += 1;

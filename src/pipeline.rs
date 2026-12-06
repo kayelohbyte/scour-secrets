@@ -146,7 +146,8 @@ impl<'a> ContentPipeline<'a> {
             Err(e) => warn!(
                 file = %filename,
                 error = %e,
-                "structured edit pass failed, trying the processor output"
+                "structured edit pass failed; using the processor's re-serialized \
+                 output, which loses the file's comments and layout"
             ),
         }
         // No span edits: use the processor's own redacted output. Rescanning

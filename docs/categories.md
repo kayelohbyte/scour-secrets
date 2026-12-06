@@ -2,7 +2,7 @@
 
 Replacements are **length-preserving** by default — a replacement normally has the same byte count as the original match. Formatting characters (dots, dashes, colons, `@`) are preserved in place while variable portions are filled with deterministic hex digits or table-indexed names. This lets replacements drop into size-sensitive contexts (fixed-width columns, binary offsets, structured logs) without breaking alignment.
 
-There are two exceptions:
+There are three exceptions:
 
 - **`--randomize-length`** draws each replacement's length independently of the original, so the length no longer leaks.
 - **Collisions widen.** Two different values of one category never share a replacement. When a value's replacement is already taken by another value, the store retries a few same-length candidates; if all of them are taken too, the value gets a longer `__SANITIZED_<16 hex>__` token instead. This only happens for short values with few possible same-length replacements (a one-digit phone number has only ten), so in practice it touches values of a few characters. Values that do not collide keep their usual same-length replacement.
