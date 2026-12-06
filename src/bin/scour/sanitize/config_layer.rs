@@ -56,7 +56,7 @@ fn apply_settings_layer(cli: &mut Cli, s: SanitizeConfig) {
     apply_bool_flag!(cli, s, deterministic);
     apply_bool_flag!(cli, s, fail_on_match);
     apply_bool_flag!(cli, s, strict);
-    apply_bool_flag!(cli, s, no_structured_handoff);
+    apply_bool_flag!(cli, s, no_write_back);
     apply_bool_flag!(cli, s, no_field_signal);
     apply_bool_flag!(cli, s, force_text);
     apply_bool_flag!(cli, s, include_binary);
@@ -111,16 +111,16 @@ fn apply_project_config_layer(cli: &mut Cli, pc: SanitizeConfig, config_dir: &st
             cli.seed_salt_file = Some(config_dir.join(rel));
         }
     }
-    if cli.handoff_file.is_none() {
-        if let Some(rel) = pc.handoff_file {
-            cli.handoff_file = Some(config_dir.join(rel));
+    if cli.discovered_file.is_none() {
+        if let Some(rel) = pc.discovered_file {
+            cli.discovered_file = Some(config_dir.join(rel));
         }
     }
     // Bool flags
     apply_bool_flag!(cli, pc, deterministic);
     apply_bool_flag!(cli, pc, fail_on_match);
     apply_bool_flag!(cli, pc, strict);
-    apply_bool_flag!(cli, pc, no_structured_handoff);
+    apply_bool_flag!(cli, pc, no_write_back);
     apply_bool_flag!(cli, pc, no_field_signal);
     apply_bool_flag!(cli, pc, force_text);
     apply_bool_flag!(cli, pc, include_binary);
@@ -151,13 +151,13 @@ fn apply_project_config_layer(cli: &mut Cli, pc: SanitizeConfig, config_dir: &st
     apply_concrete_field!(cli, pc, progress_interval_ms, DEFAULT_PROGRESS_INTERVAL_MS);
 }
 
-pub(super) fn merge_settings(mut cli: Cli) -> Cli {
-    apply_settings_layer(&mut cli, load_settings());
-    if let Some(project_config_path) = find_project_config() {
-        let (pc, config_dir) = load_project_config(&project_config_path);
+pub(super) fn merge_settings(mut cli: Cli) -> Result<Cli, String> {
+    apply_settings_layer(&mut cli, load_settings()?);
+    if let Some(project_config_path) = find_project_config()? {
+        let (pc, config_dir) = load_project_config(&project_config_path)?;
         apply_project_config_layer(&mut cli, pc, &config_dir);
     }
-    cli
+    Ok(cli)
 }
 
 #[cfg(test)]
@@ -178,13 +178,13 @@ mod tests {
         let s = SanitizeConfig {
             threads: Some(8),
             fail_on_match: Some(true),
-            log_level: Some("debug".into()),
+            log_level: Some(crate::cli_args::LogLevel::Debug),
             ..Default::default()
         };
         apply_settings_layer(&mut cli, s);
         assert_eq!(cli.threads, Some(8));
         assert!(cli.fail_on_match);
-        assert_eq!(cli.log_level.as_deref(), Some("debug"));
+        assert_eq!(cli.log_level, Some(crate::cli_args::LogLevel::Debug));
     }
 
     #[test]
@@ -389,15 +389,15 @@ mod tests {
     }
 
     #[test]
-    fn project_layer_resolves_handoff_file_relative_to_config_dir() {
+    fn project_layer_resolves_discovered_file_relative_to_config_dir() {
         let mut cli = default_cli();
         let pc = SanitizeConfig {
-            handoff_file: Some(PathBuf::from(".scour-secrets.local.yaml")),
+            discovered_file: Some(PathBuf::from(".scour-secrets.local.yaml")),
             ..Default::default()
         };
         apply_project_config_layer(&mut cli, pc, Path::new("/repo"));
         assert_eq!(
-            cli.handoff_file,
+            cli.discovered_file,
             Some(PathBuf::from("/repo/.scour-secrets.local.yaml"))
         );
     }

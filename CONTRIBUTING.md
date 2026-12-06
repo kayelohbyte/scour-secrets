@@ -34,7 +34,7 @@ cargo build
 ## Running Tests
 
 ```bash
-# Run the full test suite (300+ tests)
+# Run the full test suite (1,100+ tests)
 cargo test
 
 # Run a specific test file
@@ -78,28 +78,47 @@ same checks either way — the hook just shortens the feedback loop.
 
 ## Fuzz Testing
 
-Four fuzz targets are provided under `fuzz/fuzz_targets/`. Fuzz testing
+Eight fuzz targets are provided under `fuzz/fuzz_targets/`. Every span-editing
+path (the byte-slicing risk surface) has one. Each target plants a canary
+secret alongside the fuzzer-generated input and asserts it never survives into
+the output (the leak oracle), in addition to catching panics. Fuzz testing
 requires the nightly toolchain:
 
 | Target | Purpose |
 |--------|---------|
 | `fuzz_regex` | Exercises regex compilation and scanning with arbitrary patterns and input data. |
-| `fuzz_json` | Feeds arbitrary bytes through the JSON structured processor. |
+| `fuzz_json` | Feeds arbitrary bytes through the JSON structured processor (span edits + tree walk). |
 | `fuzz_yaml` | Feeds arbitrary bytes through the YAML processor to exercise alias bomb mitigations. |
-| `fuzz_archive` | Feeds arbitrary bytes through the tar archive processor. |
+| `fuzz_toml` | Feeds arbitrary bytes through the TOML processor (toml_edit span path). |
+| `fuzz_xml` | Feeds arbitrary bytes through the XML processor (quick-xml span path). |
+| `fuzz_csv` | Feeds arbitrary bytes through the CSV processor (csv-core span path). |
+| `fuzz_ini` | Feeds arbitrary bytes through the hand-rolled INI parser. |
+| `fuzz_archive` | Feeds arbitrary bytes through the tar / tar.gz archive processors. |
 
 ```bash
-cargo +nightly fuzz run fuzz_regex
-cargo +nightly fuzz run fuzz_json
-cargo +nightly fuzz run fuzz_yaml
-cargo +nightly fuzz run fuzz_archive
+cargo +nightly fuzz run fuzz_json   # likewise for the other seven targets
 ```
 
 ## Test Suite
 
-The test suite includes 300+ tests spanning unit tests, integration tests, and
-property-based tests (via `proptest`). Property tests verify length-preservation
-(`replacement.len() == original.len()`) for all categories with random inputs.
+The test suite includes 1,100+ tests spanning unit tests (~700 across `src/`),
+integration tests (~400 across 30 files in `tests/`), and property-based tests
+(via `proptest`). Property tests verify length-preservation
+(`replacement.len() == original.len()`) for all categories with random inputs,
+plus chunk-size independence of the streaming scanner.
+
+The most important tests are the **leak-invariant suites** — they guard the
+project's core guarantee (no secret value ever reaches output, reports, logs,
+or error messages) and any change touching replacement or output paths must
+keep them green:
+
+| File | Coverage Area |
+|------|---------------|
+| `tests/leak_matrix_tests.rs` | Combinatorial leak matrix: format × value class (plain / escaped / Unicode) × location × EOF style, with format preservation asserted alongside |
+| `tests/canary_leak_tests.rs` | A sentinel value asserted absent from stdout, findings, JSON/SARIF/HTML reports, extracted context, and parse-error messages |
+| `tests/input_source_matrix_tests.rs` | The same guarantee across input sources: stdin / file / archive / nested archive, checking every output file, archive entry, stdout, and stderr |
+
+Other notable suites:
 
 | File | Coverage Area |
 |------|---------------|
@@ -109,6 +128,8 @@ property-based tests (via `proptest`). Property tests verify length-preservation
 | `tests/archive_tests.rs` | Archive processing (tar, tar.gz, zip) |
 | `tests/secrets_tests.rs` | Encryption, decryption, parsing |
 | `tests/plaintext_secrets_tests.rs` | Plaintext secrets: parsing, auto-detect, CLI flag, replacement correctness, determinism, fail-on-match, zeroization |
+| `tests/detection_quality_tests.rs` | Labeled detection corpus: recall, precision, chunk-boundary robustness |
+| `tests/app_bundle_tests.rs` | App bundle behaviour (`--app`), discovered-value overlay |
 | `tests/report_tests.rs` | Report generation |
 | `tests/property_tests.rs` | Property-based tests (proptest) |
 | `tests/audit_fix_tests.rs` | Regression tests for audit findings |
@@ -146,8 +167,8 @@ the corpus rules above. Please keep it to one bundle per PR.
 
 ## Minimum Supported Rust Version (MSRV)
 
-The MSRV is **Rust 1.86**, driven by the dependency tree (current
-`clap`/transitive crates) and enforced by the MSRV jobs in CI. Do not use
+The MSRV is **Rust 1.89**, driven by the dependency tree (`uuid` via
+`rmcp`, plus `jiter`, `sha2` and others at 1.88) and enforced by the MSRV jobs in CI. Do not use
 language features or library APIs that require a newer version without
 updating `rust-version` in `Cargo.toml`.
 

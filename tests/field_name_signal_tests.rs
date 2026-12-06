@@ -69,7 +69,7 @@ fn high_entropy_password_field_is_replaced() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -89,16 +89,19 @@ fn high_entropy_password_field_is_replaced() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Low-entropy value on a password field is NOT replaced
+// 2. Low-entropy value on a secret field is NOT replaced
 // ---------------------------------------------------------------------------
 
 #[test]
-fn low_entropy_password_field_is_not_replaced() {
+fn low_entropy_secret_field_is_not_replaced() {
     let dir = tempdir().unwrap();
     let profile = write_json_profile(&dir, "profile.json");
     let output = dir.path().join("config-sanitized.json");
 
-    // "disabled" has entropy ~2.5 bits/char — below both thresholds.
+    // "disabled" has entropy ~2.5 bits/char — below both thresholds. The key
+    // is `secret`, which only the field-name signal covers: the scanner's
+    // `password=` pattern would redact a `password` value of 6+ bytes
+    // regardless of entropy, inside a parsed file as in plain text.
     let result = run_with_stdin(
         &[
             "-",
@@ -106,11 +109,11 @@ fn low_entropy_password_field_is_not_replaced() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
-        br#"{"password":"disabled"}"#,
+        br#"{"secret":"disabled"}"#,
     );
 
     assert!(result.status.success(), "expected exit 0");
@@ -139,7 +142,7 @@ fn enum_token_type_is_not_replaced() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -178,7 +181,7 @@ fn explicit_field_rule_takes_precedence() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -212,7 +215,7 @@ fn no_field_signal_disables_heuristic() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "--no-field-signal",
             "-o",
             output.to_str().unwrap(),
@@ -257,7 +260,7 @@ fn user_defined_field_name_signal() {
             profile.to_str().unwrap(),
             "--secrets-file",
             secrets.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -291,7 +294,7 @@ fn compound_field_name_password_hash_is_replaced() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -319,7 +322,7 @@ fn compound_field_name_db_password_is_replaced() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -349,7 +352,7 @@ fn compound_field_access_token_is_replaced() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -387,7 +390,7 @@ fn kv_field_signal_replaces_high_entropy_env_var() {
             "env",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -421,7 +424,7 @@ fn kv_field_signal_low_entropy_not_replaced() {
             "env",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -450,7 +453,7 @@ fn kv_api_key_replaced_in_quoted_value() {
             "env",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],
@@ -487,7 +490,7 @@ fn api_key_high_entropy_is_replaced() {
             "json",
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ],

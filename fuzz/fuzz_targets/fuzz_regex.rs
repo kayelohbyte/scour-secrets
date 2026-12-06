@@ -45,4 +45,24 @@ fuzz_target!(|data: &[u8]| {
 
     // Scan should not panic.
     let _ = scanner.scan_bytes(input_data);
+
+    // Leak oracle: a literal pattern for the canary must always scrub it out
+    // of a stream that embeds it between fuzzer-chosen bytes, regardless of
+    // what surrounds it or where chunk boundaries fall.
+    if !scour_secrets_fuzz::data_contains_canary(input_data) {
+        let canary_pattern =
+            ScanPattern::from_literal(scour_secrets_fuzz::CANARY, Category::AuthToken, "canary")
+                .expect("canary literal compiles");
+        let gen = Arc::new(HmacGenerator::new([7u8; 32]));
+        let store = Arc::new(MappingStore::new(gen, Some(1000)));
+        let scanner = StreamScanner::new(vec![canary_pattern], store, ScanConfig::new(64, 16))
+            .expect("canary scanner builds");
+        let mut stream = Vec::with_capacity(input_data.len() * 2 + 32);
+        stream.extend_from_slice(input_data);
+        stream.extend_from_slice(scour_secrets_fuzz::CANARY.as_bytes());
+        stream.extend_from_slice(input_data);
+        if let Ok((output, _)) = scanner.scan_bytes(&stream) {
+            scour_secrets_fuzz::assert_no_canary(&output, "scanner");
+        }
+    }
 });

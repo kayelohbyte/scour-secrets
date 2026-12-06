@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
+use scour_secrets::builtin_rules::builtin_detector_entries;
 use scour_secrets::secrets::{entries_to_patterns, parse_category, SecretEntry};
 use scour_secrets::{
     atomic_write_private, FieldNameSignal, HmacGenerator, LengthPolicy, MappingStore,
@@ -206,10 +207,12 @@ pub(crate) fn common_allow_patterns() -> Vec<String> {
         "::1".into(),
         "localhost".into(),
         "localhost.localdomain".into(),
-        "http://localhost*".into(),
-        "https://localhost*".into(),
-        "http://127.0.0.1*".into(),
-        "https://127.0.0.1*".into(),
+        // Query-less localhost URLs only: internal-API calls carry secrets in
+        // the query string (gitlab-shell logs `http://localhost:8080/api/v4/
+        // internal/allowed?key=<secret>`), so a bare `http://localhost*` glob
+        // would allowlist the secret along with the URL.
+        r"regex:(?i)^https?://localhost(:\d+)?(/[^?#]*)?$".into(),
+        r"regex:(?i)^https?://127\.0\.0\.1(:\d+)?(/[^?#]*)?$".into(),
         "example.com".into(),
         "example.org".into(),
         "example.net".into(),
@@ -274,11 +277,16 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
             "email",
         ),
         e(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "ipv4", "ipv4"),
+        // hex_run_guard: an uncompressed-IPv6 window also matches inside
+        // colon-hex certificate fingerprints (32 hex pairs), mangling their
+        // first 8 groups. The guard costs the rare bare `<full-ipv6>:port`
+        // form (bracketed `[addr]:port` is unaffected).
         e(
             r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b",
             "ipv6",
             "ipv6_full",
-        ),
+        )
+        .with_hex_run_guard(true),
         e(
             r"\b(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{0,4}\b|\b::(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4}\b",
             "ipv6",
@@ -309,17 +317,26 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
             "url",
             "credential_url",
         ),
-        e(r#"https?://[^\s"'<>;]+"#, "url", "url"),
+        // Beyond http(s): connection-string schemes (redis://, postgres://,
+        // amqp://, ldap://, …) carry internal hosts and often inline
+        // credentials. Enumerated rather than `[a-z]+://` so that `unix://`
+        // socket paths and `file://` paths — local, no host — stay readable.
         e(
-            r"-----BEGIN (?:RSA |EC |OPENSSH |)PRIVATE KEY-----",
-            "auth_token",
-            "private_key_header",
+            r#"(?:https?|wss?|ftps?|ssh|git|redis|rediss|postgres|postgresql|mysql|mongodb|amqps?|nats|ldaps?|smtps?|imaps?|grpcs?|tcp|s3|gs)://[^\s"'<>;]+"#,
+            "url",
+            "url",
         ),
+        // Private keys are not here: they live in the code-side detector
+        // pack (`scour_secrets::builtin_rules`) so a detector fix reaches
+        // installs whose default secrets file predates it.
         // Capture group 1 is the value only, so the `key=` keyword and any
         // trailing structured context (`,ssl=True`, `&sslmode=require`) are
         // preserved for troubleshooting — only the secret itself is redacted.
+        // `>` in the separator class covers Ruby hashrockets
+        // (`'secret_access_key' => 'wJalr…'`), the gitlab.rb object-store
+        // idiom that a plain `=`/`:` separator misses.
         e(
-            r#"(?i)(?:api_key|api_secret|access_token|client_secret|private_key|secret_key|auth_key|signing_key|jwt_secret|jwt_key)[\s:="']+([A-Za-z0-9._~+/=-]{16,})"#,
+            r#"(?i)(?:api_key|api_secret|access_token|client_secret|private_key|secret_key|secret_access_key|access_key|accesskey|secretkey|account_key|accountkey|auth_key|signing_key|jwt_secret|jwt_key)[\s:="'>]+([A-Za-z0-9._~+/=-]{16,})"#,
             "auth_token",
             "secret_kv",
         ),
@@ -345,6 +362,13 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
             r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b",
             "mac_address",
             "mac_address",
+        ),
+        // Cisco triplet notation (aabb.ccdd.eeff) — common in switch/router
+        // output pasted into support tickets and dmesg captures.
+        e(
+            r"\b[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\b",
+            "mac_address",
+            "mac_address_cisco",
         ),
         e(
             r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b",
@@ -396,13 +420,25 @@ pub(crate) fn balanced_secret_entries() -> Vec<SecretEntry> {
     ]
 }
 
-/// Compile the built-in balanced detection patterns.
+/// Compile the built-in baseline: the balanced patterns plus the code-side
+/// detector packs (private keys, gitleaks rules).
 pub(crate) fn build_default_patterns() -> Vec<ScanPattern> {
-    let (patterns, errors) = entries_to_patterns(&balanced_secret_entries());
-    if !errors.is_empty() {
-        for (i, err) in &errors {
-            warn!(entry = i, error = %err, "built-in default pattern failed to compile");
-        }
+    let mut entries = balanced_secret_entries();
+    entries.extend(builtin_detector_entries());
+    compile_builtin(&entries)
+}
+
+/// Compile only the code-side detector packs. Loaded next to the default
+/// secrets file on plain runs: that file was written on first run and may
+/// predate the current detectors, so the packs are not taken from it.
+pub(crate) fn build_detector_pack_patterns() -> Vec<ScanPattern> {
+    compile_builtin(&builtin_detector_entries())
+}
+
+fn compile_builtin(entries: &[SecretEntry]) -> Vec<ScanPattern> {
+    let (patterns, errors) = entries_to_patterns(entries);
+    for (i, err) in &errors {
+        warn!(entry = i, error = %err, "built-in default pattern failed to compile");
     }
     patterns
 }
@@ -471,16 +507,19 @@ pub(crate) fn build_augmented_scanner(
     let mut discovered = 0usize;
     for (category, original, _replacement) in store.iter() {
         let s = original.as_str();
-        // Same triviality gate as the write-back and per-file structured
-        // passes: a 1–3 char discovered value ("2", "/", "id") as a global
-        // literal rewrites unrelated timestamps, paths, and protocol strings
-        // across the whole run.
-        if s.len() < crate::dispatch::MIN_DISCOVERED_LITERAL_LEN {
+        // Same gate as the per-file structured pass: a short discovered value
+        // ("2", "/", "id") or a 4-digit one ("8080", "2026") as a run-wide
+        // literal rewrites unrelated ports, years, timestamps and paths in
+        // every other file.
+        if !scour_secrets::literal_seed_acceptable(s) {
             continue;
         }
         // Label by category, never the value — labels surface in the report,
         // `--findings`, and the console summary, which must contain no secrets.
-        let label = format!("profile-discovered:{category}");
+        let label = format!(
+            "{}{category}",
+            scour_secrets::pipeline::DISCOVERED_LABEL_PREFIX
+        );
         match ScanPattern::from_literal(s, category, label) {
             Ok(pat) => {
                 patterns.push(pat);

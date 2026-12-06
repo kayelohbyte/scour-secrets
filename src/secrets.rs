@@ -71,7 +71,7 @@
 //!   (streaming) pass and future runs redact them everywhere. A plaintext
 //!   secrets file is updated in place with owner-only (0600) permissions; an
 //!   encrypted file is merged and re-encrypted, never downgraded to
-//!   plaintext. Opt out with `--no-structured-handoff`.
+//!   plaintext. Opt out with `--no-write-back`.
 //! - Nonce and salt are generated with OS CSPRNG (`rand`).
 
 use crate::category::Category;
@@ -138,7 +138,7 @@ const MAX_SECRETS_PLAINTEXT_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
 ///
 /// Implements [`Drop`] via [`Zeroize`] to scrub sensitive pattern data
 /// from memory when no longer needed (S-1 fix).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SecretEntry {
     /// The pattern string (regex or literal text).
@@ -198,6 +198,12 @@ pub struct SecretEntry {
 
     /// Shannon entropy threshold in bits per character (default: 4.5).
     /// Tokens whose entropy is at or above this value are flagged.
+    ///
+    /// Also usable on `kind: regex` entries: gates a match's capture group 1
+    /// (or the full match, if no capture group) on this same entropy floor,
+    /// restoring a per-pattern entropy requirement for regexes ported from a
+    /// tool that gated on it (e.g. a TruffleHog rule). No-op for `kind:
+    /// literal` entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<f64>,
 
@@ -205,6 +211,22 @@ pub struct SecretEntry {
     /// `"alphanumeric"` (default), `"base64"`, `"hex"`, or `"any"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charset: Option<String>,
+
+    /// Reject regex matches whose adjacent bytes continue a `:`/`-`-separated
+    /// hex run (a colon-hex certificate fingerprint contains spans that
+    /// satisfy MAC/IPv6-shaped patterns). Applied automatically to
+    /// `mac_address` regex entries; set explicitly for other hex-shaped
+    /// patterns (e.g. an uncompressed-IPv6 regex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hex_run_guard: Option<bool>,
+
+    /// Keyword gate for `kind: regex` entries: when non-empty, the pattern
+    /// only runs on scanned text that contains at least one of these words
+    /// (ASCII case-insensitive), like a gitleaks rule's `keywords`. Use it
+    /// to keep a loose pattern (a bare 40-hex token) confined to text that
+    /// names the vendor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
 }
 
 impl SecretEntry {
@@ -227,6 +249,8 @@ impl SecretEntry {
             max_length: None,
             threshold: None,
             charset: None,
+            hex_run_guard: None,
+            keywords: Vec::new(),
         }
     }
 
@@ -234,6 +258,14 @@ impl SecretEntry {
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Enable/disable the hex-run continuation guard (builder style).
+    /// See the `hex_run_guard` field for semantics.
+    #[must_use]
+    pub fn with_hex_run_guard(mut self, guard: bool) -> Self {
+        self.hex_run_guard = Some(guard);
         self
     }
 
@@ -261,11 +293,45 @@ impl SecretEntry {
         self
     }
 
+    /// Set the keyword gate (builder style; `kind: regex` entries).
+    #[must_use]
+    pub fn with_keywords(mut self, keywords: Vec<String>) -> Self {
+        self.keywords = keywords;
+        self
+    }
+
     /// Set the entropy charset (builder style; `kind: entropy` entries).
     #[must_use]
     pub fn with_charset(mut self, charset: impl Into<String>) -> Self {
         self.charset = Some(charset.into());
         self
+    }
+}
+
+/// Hand-written `Debug`: `pattern` and `values` hold the secret text for
+/// `kind: literal` entries, so only their sizes are shown. Everything else
+/// (kind, category, label, bounds) is authored metadata and stays visible.
+impl std::fmt::Debug for SecretEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretEntry")
+            .field(
+                "pattern",
+                &format_args!("<{} bytes redacted>", self.pattern.len()),
+            )
+            .field("kind", &self.kind)
+            .field("category", &self.category)
+            .field("label", &self.label)
+            .field(
+                "values",
+                &format_args!("<{} values redacted>", self.values.len()),
+            )
+            .field("min_length", &self.min_length)
+            .field("max_length", &self.max_length)
+            .field("threshold", &self.threshold)
+            .field("charset", &self.charset)
+            .field("hex_run_guard", &self.hex_run_guard)
+            .field("keywords", &self.keywords)
+            .finish()
     }
 }
 
@@ -710,11 +776,24 @@ pub fn entries_to_patterns(entries: &[SecretEntry]) -> PatternCompileResult {
     let mut errors = Vec::new();
 
     for (i, entry) in entries.iter().enumerate() {
-        if entry.kind == "allow"
-            || entry.kind == "entropy"
-            || entry.kind == "field-name"
-            || entry.pattern.is_empty()
-        {
+        if entry.kind == "allow" || entry.kind == "entropy" || entry.kind == "field-name" {
+            continue;
+        }
+        if entry.pattern.is_empty() {
+            // Never skip silently: an empty pattern can never match, and the
+            // usual cause is a misspelled field (serde ignores unknown fields,
+            // so `value:` instead of `pattern:` leaves `pattern` empty).
+            let hint = if entry.values.is_empty() {
+                "check the field names — the matched text goes in `pattern`"
+            } else {
+                "`values` only applies to `kind: allow` entries; the matched text goes in `pattern`"
+            };
+            errors.push((
+                i,
+                SanitizeError::InvalidConfig(format!(
+                    "entry has an empty `pattern` and will never match — {hint}"
+                )),
+            ));
             continue;
         }
         let category = parse_category(&entry.category);
@@ -753,7 +832,34 @@ pub fn entries_to_patterns(entries: &[SecretEntry]) -> PatternCompileResult {
                 // for literals, max unbounded).
                 let min = entry.min_length.unwrap_or(pat.min_length);
                 let max = entry.max_length.unwrap_or(pat.max_length);
-                patterns.push(pat.with_length_bounds(min, max));
+                let pat = pat.with_length_bounds(min, max);
+                // `threshold` also gates a `kind: regex` capture group's
+                // Shannon entropy (a no-op for literal patterns, which are
+                // matched via a separate path that never checks it).
+                let pat = match entry.threshold {
+                    Some(t) => pat.with_min_entropy(t),
+                    None => pat,
+                };
+                // MAC-address regexes get the hex-run guard: `\b` boundaries
+                // succeed mid-run inside colon-hex certificate fingerprints
+                // and hyphen-separated timestamps, so a standalone-MAC check
+                // needs the adjacent-run rejection. Other entries opt in via
+                // the `hex_run_guard` field (an explicit `false` opts a MAC
+                // entry out).
+                let guard = entry
+                    .hex_run_guard
+                    .unwrap_or_else(|| matches!(pat.category(), Category::MacAddress));
+                let pat = if guard && entry.kind.as_str() == "regex" {
+                    pat.with_hex_run_guard()
+                } else {
+                    pat
+                };
+                let pat = if entry.kind.as_str() == "regex" && !entry.keywords.is_empty() {
+                    pat.with_keywords(&entry.keywords)
+                } else {
+                    pat
+                };
+                patterns.push(pat);
             }
             Err(e) => errors.push((i, e)),
         }
@@ -983,6 +1089,32 @@ label = "openai_key"
 "#
     }
 
+    // ---- Debug redaction ----
+
+    #[test]
+    fn debug_output_never_contains_pattern_text() {
+        // Regression: SecretEntry (and AutoLoadedSecrets via ScanPattern)
+        // used to derive Debug over the raw pattern/values, so one
+        // `tracing::debug!(?entries)` in consumer code dumped every literal.
+        let entries = parse_secrets(sample_json().as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let dbg = format!("{entries:?}");
+        assert!(
+            !dbg.contains("sk-proj-abc123secret"),
+            "SecretEntry Debug leaked the literal: {dbg}"
+        );
+        assert!(
+            !dbg.contains("alice@corp"),
+            "SecretEntry Debug leaked the regex pattern: {dbg}"
+        );
+
+        let loaded = load_secrets_auto(sample_json().as_bytes(), None, None, true).unwrap();
+        let dbg = format!("{loaded:?}");
+        assert!(
+            !dbg.contains("sk-proj-abc123secret"),
+            "AutoLoadedSecrets Debug leaked the literal: {dbg}"
+        );
+    }
+
     // ---- Parsing ----
 
     #[test]
@@ -1052,7 +1184,7 @@ label = "openai_key"
         let entries = parse_secrets(sample_json().as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     #[test]
@@ -1064,7 +1196,7 @@ label = "openai_key"
         ]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns.len(), 2);
         assert_eq!(patterns[0].min_length, 4);
         assert_eq!(patterns[0].max_length, 8);
@@ -1074,13 +1206,101 @@ label = "openai_key"
     }
 
     #[test]
+    fn entries_to_patterns_applies_hex_run_guard() {
+        // mac_address regex entries get the guard automatically; other
+        // categories only when the entry opts in.
+        let entries = vec![
+            SecretEntry::new(
+                r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b",
+                "regex",
+                "mac_address",
+            ),
+            SecretEntry::new(
+                r"\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b",
+                "regex",
+                "ipv6",
+            )
+            .with_hex_run_guard(true),
+            SecretEntry::new(r"\bx[0-9a-f]{8}\b", "regex", "auth_token"),
+        ];
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(patterns[0].hex_run_guard, "mac gets the guard by default");
+        assert!(patterns[1].hex_run_guard, "explicit opt-in respected");
+        assert!(!patterns[2].hex_run_guard, "other categories default off");
+    }
+
+    #[test]
+    fn entries_to_patterns_applies_entropy_threshold() {
+        let json = r#"[
+            {"pattern": "tok-([A-Za-z0-9]{20})", "kind": "regex", "category": "auth_token",
+             "threshold": 3.6},
+            {"pattern": "[a-z]+", "kind": "regex", "category": "custom:word"}
+        ]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert_eq!(errors.len(), 0);
+        assert_eq!(patterns.len(), 2);
+        assert_eq!(patterns[0].min_entropy, Some(3.6));
+        // Unset threshold leaves the pattern's default (no entropy gate).
+        assert_eq!(patterns[1].min_entropy, None);
+    }
+
+    #[test]
     fn entries_to_patterns_bad_regex() {
         let json = r#"[{"pattern": "[invalid(", "kind": "regex", "category": "email"}]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(patterns.is_empty());
+        assert_eq!(patterns.len(), 0);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].0, 0);
+    }
+
+    #[test]
+    fn entries_to_patterns_empty_pattern_warns_not_silent() {
+        // A misspelled field (`value:` instead of `pattern:`) is ignored by
+        // serde and leaves `pattern` empty — that must surface as a warning.
+        let json = r#"[{"value": "hunter2", "kind": "literal", "category": "password"}]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert_eq!(patterns.len(), 0);
+        assert_eq!(errors.len(), 1);
+        assert!(
+            errors[0].1.to_string().contains("never match"),
+            "warning should explain the entry is inert: {}",
+            errors[0].1
+        );
+        // The warning must not echo the misplaced secret text (rule: secrets
+        // never appear in logs or errors).
+        assert!(!errors[0].1.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn entries_to_patterns_values_on_literal_warns() {
+        // `values` only applies to `kind: allow`; a literal using it matches
+        // nothing and must warn rather than silently compile to no patterns.
+        let json = r#"[{"values": ["hunter2"], "kind": "literal", "category": "password"}]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert_eq!(patterns.len(), 0);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].1.to_string().contains("kind: allow"));
+        assert!(!errors[0].1.to_string().contains("hunter2"));
+    }
+
+    #[test]
+    fn entries_to_patterns_allow_entropy_field_name_skip_silently() {
+        // Structural kinds legitimately omit `pattern` (e.g. allow via
+        // `values`) — they are handled elsewhere and must not warn here.
+        let json = r#"[
+            {"kind": "allow", "values": ["localhost"]},
+            {"kind": "entropy", "category": "auth_token", "threshold": 4.5},
+            {"kind": "field-name", "pattern": "passwd"}
+        ]"#;
+        let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
+        let (patterns, errors) = entries_to_patterns(&entries);
+        assert_eq!(patterns.len(), 0);
+        assert_eq!(errors.len(), 0);
     }
 
     // ---- Encrypt / Decrypt round-trip ----
@@ -1198,7 +1418,7 @@ label = "openai_key"
             load_encrypted_secrets(&encrypted, password, Some(SecretsFormat::Json)).unwrap();
 
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns[0].label(), "alice_email");
         assert_eq!(patterns[1].label(), "openai_key");
     }
@@ -1213,7 +1433,7 @@ label = "openai_key"
             load_encrypted_secrets(&encrypted, password, Some(SecretsFormat::Yaml)).unwrap();
 
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     #[test]
@@ -1226,7 +1446,7 @@ label = "openai_key"
             load_encrypted_secrets(&encrypted, password, Some(SecretsFormat::Toml)).unwrap();
 
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     // ---- Plaintext loader ----
@@ -1236,7 +1456,7 @@ label = "openai_key"
         let ((patterns, errors), _allow) =
             load_plaintext_secrets(sample_json().as_bytes(), Some(SecretsFormat::Json)).unwrap();
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     // ---- Serialization round-trip ----
@@ -1391,7 +1611,7 @@ label = "openai_key"
         let loaded = load_secrets_auto(data, None, Some(SecretsFormat::Json), false).unwrap();
         assert!(!loaded.was_encrypted);
         assert_eq!(loaded.patterns.len(), 2);
-        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.warnings.len(), 0);
     }
 
     #[test]
@@ -1401,7 +1621,7 @@ label = "openai_key"
             load_secrets_auto(&encrypted, Some("pw"), Some(SecretsFormat::Json), false).unwrap();
         assert!(loaded.was_encrypted);
         assert_eq!(loaded.patterns.len(), 2);
-        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.warnings.len(), 0);
     }
 
     #[test]
@@ -1578,7 +1798,7 @@ label = "openai_key"
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
         assert_eq!(patterns.len(), 1);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns[0].label(), "literal:custom:secret");
     }
 
@@ -1608,7 +1828,7 @@ label = "openai_key"
             1,
             "only the literal entry should produce a pattern"
         );
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns[0].label(), "literal:custom:secret");
     }
 
@@ -1629,6 +1849,6 @@ label = "openai_key"
         let json = r#"[{"pattern":"^password$","kind":"field-name"}]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let allow = extract_allow_patterns(&entries);
-        assert!(allow.is_empty());
+        assert_eq!(allow.len(), 0);
     }
 }

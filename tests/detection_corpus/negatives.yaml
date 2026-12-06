@@ -10,3 +10,6 @@ negatives:
   - "base64 header Q29udGVudC1UeXBlOiBhcHBsaWNhdGlvbi9qc29u decoded"
   - "thread pool sized to 16 workers, queue depth 4096"
   - "ETA 00h12m33s remaining, 87.5 percent complete"
+  - "-----BEGIN PRIVATE KEY-----\nanything\n-----END PRIVATE KEY-----"
+  - "-----BEGIN OPENSSH PRIVATE KEY----------END OPENSSH PRIVATE KEY-----"
+  - "docs: paste your key between -----BEGIN RSA PRIVATE KEY----- and -----END RSA PRIVATE KEY----- lines"

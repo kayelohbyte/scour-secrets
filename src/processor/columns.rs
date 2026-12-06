@@ -126,7 +126,7 @@ impl Processor for ColumnsProcessor {
     ) -> Result<Vec<u8>> {
         let text = check_size_and_decode(content, "columns", DEFAULT_INPUT_SIZE)?;
         let edits = compute_edits(text, profile, store)?;
-        Ok(apply_edits(content, edits))
+        apply_edits(content, edits)
     }
 
     fn process_to_edits(

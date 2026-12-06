@@ -38,7 +38,72 @@ use zeroize::Zeroize;
 pub trait ReplacementGenerator: Send + Sync {
     /// Produce a sanitized replacement for `original` classified as `category`.
     fn generate(&self, category: &Category, original: &str) -> String;
+
+    /// Produce the `attempt`-th candidate replacement for `original`.
+    ///
+    /// The [`MappingStore`](crate::store::MappingStore) never gives two
+    /// different values of one category the same replacement. When a
+    /// candidate is already taken it asks again with the next `attempt`.
+    /// Attempt 0 must equal [`generate`](Self::generate). Later attempts must
+    /// differ from one another, and must stay deterministic in
+    /// `(category, original, attempt)` for a deterministic generator.
+    ///
+    /// The default appends `-<attempt>` to the attempt-0 replacement, which
+    /// is distinct for every attempt but changes the length. The built-in
+    /// generators re-derive a same-length candidate first and only widen
+    /// after [`SAME_LENGTH_ATTEMPTS`].
+    fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
+        let base = self.generate(category, original);
+        if attempt == 0 {
+            base
+        } else {
+            format!("{base}-{attempt}")
+        }
+    }
 }
+
+/// How many candidates the built-in generators try at the original's
+/// length before widening. Short values have few same-length replacements
+/// (a one-character value has 16 hex ones), so after this many clashes the
+/// candidate becomes a `__SANITIZED_<16 hex>__` token instead.
+pub const SAME_LENGTH_ATTEMPTS: u32 = 4;
+
+/// Candidate `attempt` for the built-in generators, given the 32-byte hash
+/// derived for that attempt: the category formatter for the first
+/// [`SAME_LENGTH_ATTEMPTS`] attempts, then a 64-bit token.
+fn format_attempt(
+    category: &Category,
+    hash: &[u8; 32],
+    original: &str,
+    policy: LengthPolicy,
+    attempt: u32,
+) -> String {
+    if attempt <= SAME_LENGTH_ATTEMPTS {
+        format_replacement(category, hash, original, policy)
+    } else {
+        wide_token(hash)
+    }
+}
+
+/// The 64-bit `__SANITIZED_<16 hex>__` token for `hash`.
+fn wide_token(hash: &[u8; 32]) -> String {
+    let hex = hex_bytes(hash);
+    let token = std::str::from_utf8(&hex[..16]).expect("hex is ASCII");
+    format!("__SANITIZED_{token}__")
+}
+
+/// Values shorter than this many bytes get a `__SANITIZED_<16 hex>__` token
+/// from [`HmacGenerator`] instead of a same-length one.
+///
+/// A short value has too few same-length replacements (ten for a one-digit
+/// number) for two of them not to clash, and the
+/// [`MappingStore`](crate::store::MappingStore) resolves a clash by giving
+/// whichever value it sees second another candidate. Under parallel
+/// processing that order varies between runs, so deterministic output
+/// would too. A token derived from the value alone has 64 bits and needs no
+/// resolution, so deterministic output for these values never depends on
+/// processing order.
+pub const DETERMINISTIC_MIN_SAME_LENGTH: usize = 4;
 
 /// Controls whether a replacement preserves the original's byte length or draws
 /// a fresh, category-appropriate length independent of it.
@@ -54,7 +119,10 @@ pub trait ReplacementGenerator: Send + Sync {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum LengthPolicy {
-    /// Output byte length exactly matches the original (default).
+    /// Output byte length exactly matches the original (default). Through a
+    /// [`MappingStore`](crate::store::MappingStore), a short value whose
+    /// same-length replacements are all taken by other values gets a longer
+    /// one instead: uniqueness wins over length.
     #[default]
     Preserve,
     /// Output length is drawn from a per-category band, hiding the original's
@@ -119,14 +187,19 @@ impl HmacGenerator {
         self
     }
 
-    /// Derive the raw 32-byte HMAC digest for `(category, original)`.
-    fn derive(&self, category: &Category, original: &str) -> [u8; 32] {
+    /// Derive the raw 32-byte HMAC digest for `(category, original)`, or for
+    /// a collision-retry `attempt` (0 = the first candidate, unchanged).
+    fn derive(&self, category: &Category, original: &str, attempt: u32) -> [u8; 32] {
         type HmacSha256 = Hmac<Sha256>;
         let mut mac = HmacSha256::new_from_slice(&self.key).expect("HMAC accepts any key length");
         let tag = category.domain_tag_hmac();
         mac.update(tag.as_bytes());
         mac.update(b"\x00"); // domain separator
         mac.update(original.as_bytes());
+        if attempt > 0 {
+            mac.update(b"\x00attempt");
+            mac.update(&attempt.to_le_bytes());
+        }
         let result = mac.finalize();
         let mut out = [0u8; 32];
         out.copy_from_slice(&result.into_bytes());
@@ -136,8 +209,20 @@ impl HmacGenerator {
 
 impl ReplacementGenerator for HmacGenerator {
     fn generate(&self, category: &Category, original: &str) -> String {
-        let hash = self.derive(category, original);
-        format_replacement(category, &hash, original, self.policy)
+        self.generate_attempt(category, original, 0)
+    }
+
+    /// As for the other built-in generators, except that under
+    /// [`LengthPolicy::Preserve`] a value shorter than
+    /// [`DETERMINISTIC_MIN_SAME_LENGTH`] bytes always gets a wide token,
+    /// so its replacement depends on nothing but the key and the value.
+    fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
+        let hash = self.derive(category, original, attempt);
+        // Randomized lengths are drawn from bands wide enough not to clash.
+        if self.policy == LengthPolicy::Preserve && original.len() < DETERMINISTIC_MIN_SAME_LENGTH {
+            return wide_token(&hash);
+        }
+        format_attempt(category, &hash, original, self.policy, attempt)
     }
 }
 
@@ -178,10 +263,14 @@ impl Default for RandomGenerator {
 
 impl ReplacementGenerator for RandomGenerator {
     fn generate(&self, category: &Category, original: &str) -> String {
+        self.generate_attempt(category, original, 0)
+    }
+
+    fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
         let mut rng = rand::rng();
         let mut hash = [0u8; 32];
         rng.fill(&mut hash);
-        format_replacement(category, &hash, original, self.policy)
+        format_attempt(category, &hash, original, self.policy, attempt)
     }
 }
 
@@ -279,7 +368,7 @@ const SEGMENT_BAND: (usize, usize) = (6, 20);
 /// the same `(bytes, idx)`, so per-value consistency is preserved.
 fn band_pick(bytes: &[u8], idx: usize, lo: usize, hi: usize) -> usize {
     debug_assert!(lo <= hi);
-    debug_assert!(!bytes.is_empty());
+    debug_assert_ne!(bytes.len(), 0);
     let span = (hi - lo + 1) as u64;
     let mut w = 0u64;
     for k in 0..8 {
@@ -489,6 +578,12 @@ fn format_digits_lp(hash: &[u8; 32], original: &str, target: usize) -> String {
 /// an address. Groups that aren't 1–3 plain digits (the detector shouldn't
 /// produce any) fall back to per-digit replacement.
 fn format_ipv4_lp(hash: &[u8; 32], original: &str, target: usize) -> String {
+    // No digits at all → nothing below would be replaced and the value would
+    // pass through verbatim (a silent non-scrub, and a cross-category
+    // collision under proptest). Hex fallback, like the other formatters.
+    if !original.bytes().any(|b| b.is_ascii_digit()) {
+        return pad_or_truncate("", target, &hex_bytes(hash));
+    }
     let mut buf = String::with_capacity(target);
     for (i, part) in original.split('.').enumerate() {
         if i > 0 {
@@ -968,6 +1063,32 @@ fn hex_bytes(bytes: &[u8; 32]) -> [u8; 64] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generate_attempts_keep_length_then_widen() {
+        let gen = HmacGenerator::new([7u8; 32]);
+        let orig = "+1-212-555-0100";
+        assert_eq!(
+            gen.generate_attempt(&Category::Phone, orig, 0),
+            gen.generate(&Category::Phone, orig)
+        );
+        let mut seen = std::collections::HashSet::new();
+        for attempt in 0..=SAME_LENGTH_ATTEMPTS {
+            let out = gen.generate_attempt(&Category::Phone, orig, attempt);
+            assert_eq!(out.len(), orig.len(), "attempt {attempt} keeps the length");
+            assert!(seen.insert(out), "attempt {attempt} repeated a candidate");
+        }
+        let wide = gen.generate_attempt(&Category::Phone, orig, SAME_LENGTH_ATTEMPTS + 1);
+        assert!(
+            wide.starts_with("__SANITIZED_") && wide.len() == "__SANITIZED___".len() + 16,
+            "{wide}"
+        );
+        assert_eq!(
+            wide,
+            gen.generate_attempt(&Category::Phone, orig, SAME_LENGTH_ATTEMPTS + 1),
+            "deterministic"
+        );
+    }
 
     #[test]
     fn hmac_deterministic_same_input() {

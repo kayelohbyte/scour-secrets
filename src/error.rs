@@ -29,6 +29,13 @@ pub enum SanitizeError {
     #[error("recursion depth exceeded: {0}")]
     RecursionDepthExceeded(String),
 
+    /// A structured processor emitted an overlapping or out-of-range span
+    /// edit. Applying such an edit set silently would leave the offending
+    /// match unredacted, so the span pass fails instead (callers fall back
+    /// to the literal pass + scanner). Carries offsets only, never content.
+    #[error("processor emitted invalid span edits: {0}")]
+    InvalidSpanEdits(String),
+
     #[error("input too large: {size} bytes (limit: {limit})")]
     InputTooLarge { size: usize, limit: usize },
 
@@ -64,6 +71,17 @@ pub enum SanitizeError {
 
     #[error("archive error: {0}")]
     ArchiveError(String),
+
+    /// Entropy detection is configured but cannot run over some content
+    /// (for example, content too large to buffer). Raised only in strict
+    /// mode; otherwise the skip is logged as a warning.
+    #[error("entropy detection cannot run on {name}: {reason}")]
+    EntropySkipped {
+        /// The file or entry name.
+        name: String,
+        /// Why the content could not be buffered for entropy detection.
+        reason: String,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, SanitizeError>;

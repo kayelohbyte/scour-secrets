@@ -9,7 +9,7 @@ struct LoadedSecrets {
     entropy_configs: Vec<EntropyConfig>,
     raw_bytes: Zeroizing<Vec<u8>>,
     /// Decrypted plaintext for encrypted secrets files; `None` for plaintext files.
-    /// Stored here so `apply_field_name_signals` can reuse it without a second
+    /// Stored here so `active_field_name_signals` can reuse it without a second
     /// Argon2id+AES-GCM round.
     plaintext_bytes: Option<Zeroizing<Vec<u8>>>,
     /// Whether the file on disk was AES-256-GCM encrypted. The structured
@@ -18,7 +18,7 @@ struct LoadedSecrets {
     /// Extension-derived plaintext format, used so the handoff write-back
     /// preserves the file's own format instead of assuming YAML.
     format: Option<SecretsFormat>,
-    /// Pattern strings of `kind: literal` entries. When `--handoff-file`
+    /// Pattern strings of `kind: literal` entries. When `--discovered-file`
     /// redirects the write-back, these are skipped so values already recorded
     /// in the (shared, immutable) secrets file are not duplicated into the
     /// overlay.
@@ -126,7 +126,7 @@ struct HandoffOverlay {
     allow_patterns: Vec<String>,
 }
 
-/// Load the `--handoff-file` overlay as an additional pattern source.
+/// Load the `--discovered-file` overlay as an additional pattern source.
 ///
 /// Returns `Ok(None)` when no handoff file is configured, it does not exist
 /// yet (first run), or it is the same path as the secrets file (already
@@ -134,7 +134,7 @@ struct HandoffOverlay {
 /// permissions; a file that looks AES-GCM encrypted fails closed rather than
 /// being silently skipped.
 fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i32)> {
-    let path = match cli.handoff_file.as_ref() {
+    let path = match cli.discovered_file.as_ref() {
         Some(p) if Some(p) != cli.secrets_file.as_ref() => p,
         _ => return Ok(None),
     };
@@ -166,10 +166,10 @@ fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i3
             )
         })?;
     for (idx, err) in &loaded.warnings {
-        warn!(handoff_file = %path.display(), entry = idx, error = %err, "handoff entry warning");
+        warn!(discovered_file = %path.display(), entry = idx, error = %err, "handoff entry warning");
     }
     info!(
-        handoff_file = %path.display(),
+        discovered_file = %path.display(),
         patterns = loaded.patterns.len(),
         "loaded handoff overlay"
     );
@@ -179,13 +179,14 @@ fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i3
     }))
 }
 
-fn apply_field_name_signals(
+/// The run's field-name signals: the built-in ones plus any `kind:
+/// field-name` entries in the secrets file. Empty with `--no-field-signal`.
+fn active_field_name_signals(
     cli: &Cli,
-    profiles: &mut [FileTypeProfile],
     loaded_secrets: Option<&LoadedSecrets>,
-) {
-    if cli.no_field_signal || profiles.is_empty() {
-        return;
+) -> Vec<scour_secrets::FieldNameSignal> {
+    if cli.no_field_signal {
+        return Vec::new();
     }
 
     let mut active_signals = builtin_field_name_signals();
@@ -206,15 +207,11 @@ fn apply_field_name_signals(
             active_signals.extend(user_signals);
         }
     }
-
-    let signal_count = active_signals.len();
-    for profile in profiles.iter_mut() {
-        profile.field_name_signals = active_signals.clone();
-    }
     info!(
-        signals = signal_count,
+        signals = active_signals.len(),
         "field-name signals active (disable with --no-field-signal)"
     );
+    active_signals
 }
 
 pub(super) struct RunResources {
@@ -222,6 +219,9 @@ pub(super) struct RunResources {
     pub(super) store: Arc<MappingStore>,
     pub(super) registry: Arc<ProcessorRegistry>,
     pub(super) profiles: Vec<scour_secrets::FileTypeProfile>,
+    /// Profiles for JSON/YAML/TOML/env content no configured profile
+    /// matches: output only, never discovery or write-back.
+    pub(super) fallback_profiles: Vec<scour_secrets::FileTypeProfile>,
     pub(super) entropy_configs: Arc<Vec<EntropyConfig>>,
     pub(super) entropy_histogram_acc: Option<Arc<Mutex<Vec<EntropyBuckets>>>>,
     pub(super) base_patterns: Vec<ScanPattern>,
@@ -235,7 +235,7 @@ pub(super) struct RunResources {
     /// Extension-derived secrets file format for format-preserving write-back.
     pub(super) secrets_format: Option<SecretsFormat>,
     /// `kind: literal` pattern strings from the loaded secrets file. Passed to
-    /// the write-back as a skip set when `--handoff-file` redirects it, so the
+    /// the write-back as a skip set when `--discovered-file` redirects it, so the
     /// overlay never duplicates values the shared file already records.
     pub(super) base_literal_patterns: std::collections::HashSet<String>,
 }
@@ -288,27 +288,32 @@ pub(super) fn load_run_resources(
         all_allow_patterns.extend(overlay.allow_patterns);
     }
 
-    if !cli.quick.is_empty() {
-        let quick_entries: Vec<SecretEntry> = cli
-            .quick
+    if !cli.extra_pattern.is_empty() {
+        let extra_entries: Vec<SecretEntry> = cli
+            .extra_pattern
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(i, p)| {
                 let (kind, pattern) = if let Some(rx) = p.strip_prefix("regex:") {
                     ("regex", rx)
                 } else {
                     ("literal", p.as_str())
                 };
-                SecretEntry::new(pattern, kind, "auth_token").with_label(format!("quick:{p}"))
+                // Label by position, never the pattern: a literal is the
+                // secret itself, and labels reach reports, findings and the
+                // summary.
+                SecretEntry::new(pattern, kind, "auth_token")
+                    .with_label(format!("extra-pattern:{}", i + 1))
             })
             .collect();
-        let (patterns, errors) = entries_to_patterns(&quick_entries);
+        let (patterns, errors) = entries_to_patterns(&extra_entries);
         if !errors.is_empty() {
             let msgs: Vec<String> = errors
                 .iter()
                 .map(|(i, e)| format!("position {i}: {e}"))
                 .collect();
             return Err((
-                format!("invalid --quick pattern(s): {}", msgs.join("; ")),
+                format!("invalid --extra-pattern pattern(s): {}", msgs.join("; ")),
                 1,
             ));
         }
@@ -383,10 +388,32 @@ pub(super) fn load_run_resources(
         );
         base_patterns.extend(default_patterns);
     }
+    // A plain run reads the balanced set from the default secrets file, which
+    // was written on first run and is never regenerated — so the code-side
+    // detector packs (private-key blocks, gitleaks rules) are loaded here
+    // rather than from it, or an upgrade would never reach existing installs.
+    else if !cli.no_baseline
+        && cli.secrets_file.as_deref()
+            == Some(crate::hooks::global_default_secrets_path().as_path())
+    {
+        let pack = build_detector_pack_patterns();
+        info!(patterns = pack.len(), "loaded built-in detector packs");
+        base_patterns.extend(pack);
+    }
 
     let mut app_profiles = vec![];
+    let mut app_literal_patterns: std::collections::HashSet<String> = Default::default();
     for app_name in &cli.app {
         let bundle = load_app_bundle(app_name).map_err(|e| (e, 1))?;
+        // Literal entries the bundle already carries are not new discoveries —
+        // they join the handoff-overlay skip set below.
+        app_literal_patterns.extend(
+            bundle
+                .secrets
+                .iter()
+                .filter(|e| e.kind == "literal")
+                .map(|e| e.pattern.clone()),
+        );
         let (app_patterns, app_errors) = entries_to_patterns(&bundle.secrets);
         if !app_errors.is_empty() {
             for (i, e) in &app_errors {
@@ -431,7 +458,11 @@ pub(super) fn load_run_resources(
         merged
     };
 
-    apply_field_name_signals(cli, &mut profiles, loaded_secrets.as_ref());
+    let signals = active_field_name_signals(cli, loaded_secrets.as_ref());
+    for profile in &mut profiles {
+        profile.field_name_signals.clone_from(&signals);
+    }
+    let fallback_profiles = scour_secrets::FileTypeProfile::builtin_fallbacks(&signals);
 
     if !profiles.is_empty() {
         info!(count = profiles.len(), "loaded field-path profiles");
@@ -450,16 +481,18 @@ pub(super) fn load_run_resources(
     let (secrets_was_encrypted, secrets_format) = loaded_secrets
         .as_ref()
         .map_or((false, None), |ls| (ls.was_encrypted, ls.format));
-    let base_literal_patterns: std::collections::HashSet<String> = loaded_secrets
+    let mut base_literal_patterns: std::collections::HashSet<String> = loaded_secrets
         .as_ref()
         .map(|ls| ls.literal_patterns.iter().cloned().collect())
         .unwrap_or_default();
+    base_literal_patterns.extend(app_literal_patterns);
 
     Ok(RunResources {
         scanner,
         store,
         registry,
         profiles,
+        fallback_profiles,
         entropy_configs,
         entropy_histogram_acc,
         base_patterns,

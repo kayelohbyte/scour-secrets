@@ -117,14 +117,21 @@ pub fn shannon_entropy(data: &[u8]) -> f64 {
 
 /// Scan `input` for high-entropy tokens and replace them using `store`.
 /// Returns `(output_bytes, per_label_counts)`.
-#[must_use]
+///
+/// # Errors
+///
+/// Propagates store failures (e.g. [`SanitizeError::CapacityExceeded`]).
+/// Fail-closed: on error no output is returned, so a detected token can
+/// never be emitted verbatim.
+///
+/// [`SanitizeError::CapacityExceeded`]: crate::SanitizeError::CapacityExceeded
 pub fn entropy_scan_bytes(
     input: &[u8],
     configs: &[EntropyConfig],
     store: &MappingStore,
-) -> (Vec<u8>, HashMap<String, u64>) {
+) -> crate::error::Result<(Vec<u8>, HashMap<String, u64>)> {
     if configs.is_empty() || input.is_empty() {
-        return (input.to_vec(), HashMap::new());
+        return Ok((input.to_vec(), HashMap::new()));
     }
 
     let mut output = Vec::with_capacity(input.len());
@@ -150,12 +157,11 @@ pub fn entropy_scan_bytes(
                     && shannon_entropy(token) >= cfg.threshold
             });
 
+            // Every charset is ASCII-only, so a token that matched a config
+            // is always valid UTF-8; the `Ok` pattern is a formality.
             if let (Some(cfg), Ok(token_str)) = (hit, std::str::from_utf8(token)) {
-                if let Ok(replacement) = store.get_or_insert(&cfg.category, token_str) {
-                    output.extend_from_slice(replacement.as_bytes());
-                } else {
-                    output.extend_from_slice(token);
-                }
+                let replacement = store.get_or_insert(&cfg.category, token_str)?;
+                output.extend_from_slice(replacement.as_bytes());
                 *label_counts.entry(cfg.label.clone()).or_insert(0) += 1;
                 true
             } else {
@@ -175,7 +181,7 @@ pub fn entropy_scan_bytes(
         }
     }
 
-    (output, label_counts)
+    Ok((output, label_counts))
 }
 
 /// Merge per-label entropy replacement counts into `stats`.
@@ -210,7 +216,7 @@ mod tests {
             ..Default::default()
         };
         let input = b"secret FLwnxzdPdfIwcrav7PpjWEoYEc55HAcl2Aad0w8rfSsUvYoJHOlqlngm5UzH1zKJ here";
-        let (out, counts) = entropy_scan_bytes(input, &[cfg], &store());
+        let (out, counts) = entropy_scan_bytes(input, &[cfg], &store()).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("FLwnxzdPdfIw"), "token replaced: {out}");
         assert!(out.starts_with("secret ") && out.ends_with(" here"));
@@ -221,7 +227,7 @@ mod tests {
     fn low_entropy_and_short_tokens_pass_through() {
         let cfg = EntropyConfig::default();
         let input = b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa short words";
-        let (out, counts) = entropy_scan_bytes(input, &[cfg], &store());
+        let (out, counts) = entropy_scan_bytes(input, &[cfg], &store()).unwrap();
         assert_eq!(out, input.to_vec());
         assert!(counts.is_empty());
     }
@@ -229,8 +235,26 @@ mod tests {
     #[test]
     fn empty_configs_are_a_noop() {
         let input = b"anything at all";
-        let (out, counts) = entropy_scan_bytes(input, &[], &store());
+        let (out, counts) = entropy_scan_bytes(input, &[], &store()).unwrap();
         assert_eq!(out, input.to_vec());
         assert!(counts.is_empty());
+    }
+
+    #[test]
+    fn store_error_fails_closed_instead_of_leaking() {
+        // Regression: a store failure (capacity exceeded) used to emit the
+        // detected token verbatim while still counting it as replaced.
+        let full = MappingStore::new(Arc::new(HmacGenerator::new([9u8; 32])), Some(0));
+        let cfg = EntropyConfig {
+            min_length: 40,
+            charset: EntropyCharset::Base64,
+            ..Default::default()
+        };
+        let input = b"secret FLwnxzdPdfIwcrav7PpjWEoYEc55HAcl2Aad0w8rfSsUvYoJHOlqlngm5UzH1zKJ here";
+        let err = entropy_scan_bytes(input, &[cfg], &full);
+        assert!(
+            err.is_err(),
+            "capacity-exceeded must error, not pass through"
+        );
     }
 }

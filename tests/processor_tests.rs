@@ -12,6 +12,7 @@
 
 use scour_secrets::category::Category;
 use scour_secrets::generator::HmacGenerator;
+#[cfg(feature = "structured")]
 use scour_secrets::processor::csv_proc::CsvProcessor;
 use scour_secrets::processor::env_proc::EnvProcessor;
 use scour_secrets::processor::ini_proc::IniProcessor;
@@ -20,6 +21,7 @@ use scour_secrets::processor::key_value::KeyValueProcessor;
 use scour_secrets::processor::profile::{FieldRule, FileTypeProfile};
 use scour_secrets::processor::registry::ProcessorRegistry;
 use scour_secrets::processor::toml_proc::TomlProcessor;
+#[cfg(feature = "structured")]
 use scour_secrets::processor::xml_proc::XmlProcessor;
 use scour_secrets::processor::yaml_proc::YamlProcessor;
 use scour_secrets::processor::Processor;
@@ -44,14 +46,17 @@ fn make_store() -> Arc<MappingStore> {
 #[test]
 fn registry_has_all_builtins() {
     let reg = ProcessorRegistry::with_builtins();
-    assert_eq!(reg.len(), 13); // 12 processors + key-value alias for key_value
+    // 12 processors + key-value alias for key_value; xml and csv ship behind
+    // the `structured` feature.
+    let expected = if cfg!(feature = "structured") { 13 } else { 11 };
+    assert_eq!(reg.len(), expected);
     assert!(reg.get("key_value").is_some());
     assert!(reg.get("key-value").is_some());
     assert!(reg.get("json").is_some());
     assert!(reg.get("jsonl").is_some());
     assert!(reg.get("yaml").is_some());
-    assert!(reg.get("xml").is_some());
-    assert!(reg.get("csv").is_some());
+    assert_eq!(reg.get("xml").is_some(), cfg!(feature = "structured"));
+    assert_eq!(reg.get("csv").is_some(), cfg!(feature = "structured"));
     assert!(reg.get("toml").is_some());
     assert!(reg.get("env").is_some());
     assert!(reg.get("ini").is_some());
@@ -315,6 +320,7 @@ fn yaml_nested_replacement() {
 // 5. XML processor
 // ===========================================================================
 
+#[cfg(feature = "structured")]
 #[test]
 fn xml_mixed_elements_and_attributes() {
     let store = make_store();
@@ -350,6 +356,7 @@ fn xml_mixed_elements_and_attributes() {
 // 6. CSV processor
 // ===========================================================================
 
+#[cfg(feature = "structured")]
 #[test]
 fn csv_multi_column_replacement() {
     let store = make_store();
@@ -565,7 +572,10 @@ fn custom_processor_registration() {
     let mut reg = ProcessorRegistry::with_builtins();
     reg.register(Arc::new(DummyProcessor));
 
-    assert_eq!(reg.len(), 14); // 13 entries (12 processors + key-value alias) + dummy
+    // 13 entries (12 processors + key-value alias) + dummy; xml/csv are absent
+    // without the `structured` feature.
+    let expected = if cfg!(feature = "structured") { 14 } else { 12 };
+    assert_eq!(reg.len(), expected);
     assert!(reg.get("dummy").is_some());
 
     let profile = FileTypeProfile::new("dummy", vec![]);
@@ -608,6 +618,7 @@ fn one_way_replacement_not_reversible() {
 // 13. CSV edge cases
 // ===========================================================================
 
+#[cfg(feature = "structured")]
 #[test]
 fn csv_embedded_newlines_in_quoted_field() {
     let store = make_store();
@@ -638,6 +649,7 @@ fn csv_embedded_newlines_in_quoted_field() {
     assert!(out.starts_with("name,email,note"));
 }
 
+#[cfg(feature = "structured")]
 #[test]
 fn csv_quoted_empty_fields() {
     let store = make_store();
@@ -661,6 +673,7 @@ fn csv_quoted_empty_fields() {
     assert!(lines.len() >= 3, "should have header + 2 data rows");
 }
 
+#[cfg(feature = "structured")]
 #[test]
 fn csv_crlf_line_endings() {
     let store = make_store();
@@ -695,6 +708,7 @@ fn csv_crlf_line_endings() {
 // 14. XML edge cases
 // ===========================================================================
 
+#[cfg(feature = "structured")]
 #[test]
 fn xml_billion_laughs_rejected() {
     let store = make_store();
@@ -732,6 +746,7 @@ fn xml_billion_laughs_rejected() {
     }
 }
 
+#[cfg(feature = "structured")]
 #[test]
 fn xml_html_entities_roundtrip() {
     let store = make_store();
@@ -1024,6 +1039,7 @@ fn ini_global_key_before_section_replaced() {
     assert!(text.contains("other = value"), "section value preserved");
 }
 
+#[cfg(feature = "structured")]
 #[test]
 fn xml_depth_limit_exceeded_returns_error() {
     use std::fmt::Write as FmtWrite;

@@ -20,7 +20,7 @@ pub(super) struct SecretsWriteback {
     pub(super) was_encrypted: bool,
     pub(super) format: Option<SecretsFormat>,
     /// `kind: literal` patterns already in the loaded secrets file; skipped
-    /// when the write-back is redirected to a `--handoff-file` overlay.
+    /// when the write-back is redirected to a `--discovered-file` overlay.
     pub(super) base_literal_patterns: std::collections::HashSet<String>,
 }
 
@@ -33,17 +33,17 @@ pub(super) fn write_run_output(
     entropy_histogram_acc: Option<Arc<Mutex<Vec<EntropyBuckets>>>>,
     writeback: SecretsWriteback,
 ) -> Result<(), (String, i32)> {
-    if !cli.no_structured_handoff && !profiles.is_empty() {
+    if !cli.no_write_back && !profiles.is_empty() {
         // A handoff overlay takes the write-back instead of the secrets file,
         // keeping a shared (committed) secrets file immutable. The overlay is
         // always plaintext; values the shared file already records as literals
         // are skipped so the overlay holds only genuinely new discoveries.
-        let redirected = cli.handoff_file.is_some() && cli.handoff_file != cli.secrets_file;
+        let redirected = cli.discovered_file.is_some() && cli.discovered_file != cli.secrets_file;
         let (save_path, password, was_encrypted, format, skip) = if redirected {
             let path = cli
-                .handoff_file
+                .discovered_file
                 .as_ref()
-                .expect("checked: handoff_file is set");
+                .expect("checked: discovered_file is set");
             (
                 Some(path),
                 None,
@@ -93,8 +93,8 @@ pub(super) fn write_run_output(
                 let model = cli.llm_model.as_deref().ok_or_else(|| {
                     ("--llm-model is required with --llm-endpoint".to_string(), 1)
                 })?;
-                let key = cli.llm_key.as_deref().unwrap_or("local");
-                crate::llm_client::send_prompt(endpoint, model, key, &prompt)
+                let key = resolve_llm_key(cli).map_err(|e| (e, 1))?;
+                crate::llm_client::send_prompt(endpoint, model, &key, &prompt)
                     .map_err(|e| (e, 1))?;
             } else {
                 let stdout = io::stdout();
@@ -263,4 +263,17 @@ pub(super) fn write_run_output(
     }
 
     Ok(())
+}
+
+/// The API key for `--llm-endpoint`: `--llm-key-file`, then
+/// `SCOUR_SECRETS_LLM_KEY`, then a placeholder that local servers accept.
+/// The key never comes from argv, where `ps` would show it.
+pub(crate) fn resolve_llm_key(cli: &Cli) -> Result<Zeroizing<String>, String> {
+    if let Some(ref path) = cli.llm_key_file {
+        return crate::crypto::read_secret_file(path, "LLM key file");
+    }
+    match std::env::var("SCOUR_SECRETS_LLM_KEY") {
+        Ok(key) if !key.is_empty() => Ok(Zeroizing::new(key)),
+        _ => Ok(Zeroizing::new("local".to_string())),
+    }
 }

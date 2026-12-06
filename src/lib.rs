@@ -122,12 +122,14 @@
 
 pub mod allowlist;
 pub mod atomic;
+pub mod builtin_rules;
 pub mod category;
 pub mod entropy;
 pub mod error;
 pub mod generator;
 pub mod llm;
 pub mod log_context;
+pub mod pipeline;
 pub mod processor;
 pub mod report;
 pub mod scanner;
@@ -150,6 +152,7 @@ pub use log_context::{
     extract_context, extract_context_reader, LogContextConfig, LogContextMatch, LogContextResult,
     DEFAULT_CONTEXT_LINES, DEFAULT_KEYWORDS, DEFAULT_MAX_MATCHES,
 };
+pub use pipeline::ContentPipeline;
 #[cfg(feature = "archive")]
 pub use processor::archive::{
     ArchiveFilter, ArchiveFormat, ArchiveProcessor, ArchiveProgress, ArchiveStats, EntryCallback,
@@ -163,8 +166,8 @@ pub use report::{
     FileReport, MatchLocationsResult, ReportBuilder, ReportMetadata, ReportSummary, SanitizeReport,
 };
 pub use scanner::{
-    MatchLocation, ScanConfig, ScanPattern, ScanProgress, ScanStats, SecretsLoadResult,
-    StreamScanner, MIN_DISCOVERED_LITERAL_LEN,
+    literal_seed_acceptable, MatchLocation, ScanConfig, ScanPattern, ScanProgress, ScanStats,
+    SecretsLoadResult, StreamScanner, MIN_DISCOVERED_LITERAL_LEN,
 };
 pub use secrets::{
     decrypt_secrets, encrypt_secrets, entries_to_patterns, extract_allow_patterns,
@@ -172,7 +175,7 @@ pub use secrets::{
     parse_category, parse_secrets, serialize_secrets, AutoLoadedSecrets, PatternCompileResult,
     SecretEntry, SecretsFormat,
 };
-pub use store::{MappingStore, StoreSnapshot};
+pub use store::{record_mapped, MappedValues, MappingStore, StoreSnapshot};
 pub use strategy::{
     CategoryAwareStrategy, EntropyMode, FakeIp, HmacHash, PreserveLength, RandomString, RandomUuid,
     Strategy, StrategyGenerator,

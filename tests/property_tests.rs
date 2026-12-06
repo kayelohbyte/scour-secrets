@@ -200,8 +200,10 @@ proptest! {
 // ─── Format invariants ─────────────────────────────────────────────────────
 
 proptest! {
-    /// Replacement byte-length must always equal the original byte-length
-    /// for every category.
+    /// Replacement byte-length equals the original byte-length for every
+    /// category, except that the deterministic generator gives a value under
+    /// `DETERMINISTIC_MIN_SAME_LENGTH` bytes a fixed-width token, so its
+    /// output never depends on collision order.
     #[test]
     fn replacement_length_preserved(
         seed in arb_seed(),
@@ -210,12 +212,19 @@ proptest! {
     ) {
         let gen = HmacGenerator::new(seed);
         let out = gen.generate(&cat, &input);
-        prop_assert_eq!(
-            out.len(),
-            input.len(),
-            "length mismatch for {:?}: input({}) -> output({})",
-            cat, input.len(), out.len(),
-        );
+        if input.len() < scour_secrets::generator::DETERMINISTIC_MIN_SAME_LENGTH {
+            prop_assert!(
+                out.starts_with("__SANITIZED_") && out.len() == "__SANITIZED___".len() + 16,
+                "short {:?} input must get a wide token: {}", cat, out,
+            );
+        } else {
+            prop_assert_eq!(
+                out.len(),
+                input.len(),
+                "length mismatch for {:?}: input({}) -> output({})",
+                cat, input.len(), out.len(),
+            );
+        }
     }
 
     /// Email replacements with a proper email-like input must contain '@'

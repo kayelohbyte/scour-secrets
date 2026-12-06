@@ -375,7 +375,7 @@ user = "admin@corp.com"
             .process_to_edits(content, &profile, &store)
             .unwrap()
             .unwrap();
-        let out = crate::processor::apply_edits(content, edits);
+        let out = crate::processor::apply_edits(content, edits).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(
             !text.contains("SECRET"),
@@ -398,7 +398,7 @@ user = "admin@corp.com"
             .process_to_edits(content, &profile, &store)
             .unwrap()
             .unwrap();
-        let out = crate::processor::apply_edits(content, edits);
+        let out = crate::processor::apply_edits(content, edits).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(!text.contains("SECRETpw"), "secret leaked: {text}");
         assert!(text.contains("# top"), "top comment dropped: {text}");

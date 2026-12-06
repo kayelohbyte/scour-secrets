@@ -37,15 +37,39 @@ use crate::input::{
 use crate::progress::{ProgressContext, ProgressPolicy, ProgressReporter, SharedProgressReporter};
 use crate::run_header::{print_run_header, CliConfigSnapshot};
 use crate::scanner_builder::{
-    build_augmented_scanner, build_default_patterns, build_scan_config, build_store,
-    builtin_field_name_signals, common_allow_patterns, field_signals_from_entries,
-    write_default_secrets,
+    build_augmented_scanner, build_default_patterns, build_detector_pack_patterns,
+    build_scan_config, build_store, builtin_field_name_signals, common_allow_patterns,
+    field_signals_from_entries, write_default_secrets,
 };
 use scour_secrets::{DEFAULT_ARCHIVE_DEPTH, DEFAULT_CONTEXT_LINES, DEFAULT_MAX_MATCHES};
 
 mod config_layer;
 mod output;
 mod resources;
+
+/// Default `--strip-values` delimiter for one input: `:` for YAML/JSON-style
+/// inputs (whose `key: value` lines contain no `=`), `=` otherwise. A file's
+/// own extension wins; the forced `--format` covers stdin and extensionless
+/// inputs, mirroring how processor dispatch treats `--format`.
+fn default_strip_delimiter(
+    path: Option<&std::path::Path>,
+    forced_format: Option<crate::cli_args::InputFormat>,
+) -> &'static str {
+    if let Some(ext) = path.and_then(|p| p.extension()).and_then(|e| e.to_str()) {
+        if matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "yaml" | "yml" | "json" | "jsonl"
+        ) {
+            return ":";
+        }
+    }
+    if path.is_none_or(|p| p.extension().is_none())
+        && forced_format.is_some_and(|f| f.colon_delimited())
+    {
+        return ":";
+    }
+    "="
+}
 
 pub(crate) fn run_sanitize(
     cli: Cli,
@@ -59,7 +83,20 @@ pub(crate) fn run_sanitize(
     }
 
     let cli_snapshot = CliConfigSnapshot::capture(&cli);
-    let mut cli = config_layer::merge_settings(cli);
+    let flag_log_level = cli.log_level;
+    let mut cli = config_layer::merge_settings(cli).map_err(|e| (e, 1))?;
+    if cli
+        .secrets_file
+        .as_deref()
+        .is_some_and(crate::input::secrets_file_looks_encrypted)
+    {
+        cli.encrypted_secrets = true;
+    }
+    crate::input::init_logging(
+        cli.effective_log_format(),
+        flag_log_level,
+        cli.effective_log_level(),
+    );
 
     validate_args(&cli).map_err(|e| (e, 1))?;
 
@@ -112,27 +149,54 @@ pub(crate) fn run_sanitize(
                      (ignore if you customized it)"
                 );
             }
-            // A configured handoff file takes over the write-back instead, so
-            // the local app copy stays byte-identical to the shared bundle.
-            if !cli.no_structured_handoff
+            // Discoveries go to a per-app overlay (discovered.yaml), never
+            // into the bundle's secrets.yaml: the bundle files stay
+            // machine-immutable — the staleness check covers both files,
+            // `apps update` can refresh them cleanly, and real discovered
+            // values never land in a shareable rules file (or a repo
+            // checkout pointed at via SCOUR_SECRETS_APPS_DIR). The overlay
+            // is loaded as an additional pattern source on later runs, so
+            // cross-run consistency is unchanged. An explicit
+            // --discovered-file still takes precedence.
+            if !cli.no_write_back
                 && cli.app.len() == 1
                 && cli.secrets_file.is_none()
-                && cli.handoff_file.is_none()
+                && cli.discovered_file.is_none()
             {
+                let overlay = secrets_path.with_file_name("discovered.yaml");
                 info!(
                     app = %app_name,
-                    path = %secrets_path.display(),
-                    "using local app secrets as write-back target"
+                    path = %overlay.display(),
+                    "using per-app discovered overlay as write-back target"
                 );
-                cli.secrets_file = Some(secrets_path);
+                cli.discovered_file = Some(overlay);
             }
         }
     }
 
+    // Multi-app runs have no per-app overlay target (a discovered literal
+    // can't be attributed to a single app's discovered.yaml), so without an
+    // explicit file the structured pass's discoveries are dropped at exit
+    // and later runs lose cross-run replacement consistency. Say so rather
+    // than losing them silently. Not an error: `--app a,b` alone is a
+    // documented invocation and the bundles' own rules still apply.
+    if cli.app.len() > 1
+        && cli.secrets_file.is_none()
+        && cli.discovered_file.is_none()
+        && !cli.no_write_back
+    {
+        warn!(
+            "multiple --app bundles without --secrets-file or --discovered-file: \
+             values discovered by the structured pass will not be persisted \
+             for later runs — pass --discovered-file <path> to keep replacements \
+             consistent across runs"
+        );
+    }
+
     if cli.profile.is_some()
         && cli.secrets_file.is_none()
-        && cli.handoff_file.is_none()
-        && !cli.no_structured_handoff
+        && cli.discovered_file.is_none()
+        && !cli.no_write_back
     {
         return Err((
             "a secrets file (or handoff file) is required when using --profile\n\
@@ -148,7 +212,7 @@ pub(crate) fn run_sanitize(
              scour-secrets --profile my.profile.yaml --secrets-file secrets.yaml [paths...]\n\
              \n\
              To keep a shared secrets file unmodified, send discoveries to a local\n\
-             overlay instead: --handoff-file .scour-secrets.local.yaml"
+             overlay instead: --discovered-file .scour-secrets.local.yaml"
                 .into(),
             1,
         ));
@@ -177,6 +241,7 @@ pub(crate) fn run_sanitize(
         store,
         registry,
         profiles,
+        fallback_profiles,
         entropy_configs,
         entropy_histogram_acc,
         base_patterns,
@@ -248,7 +313,7 @@ pub(crate) fn run_sanitize(
 
     if cli.strip_values {
         for target in &input_targets {
-            let (content, output_path) = match target {
+            let (content, output_path, label, default_delim) = match target {
                 InputTarget::Stdin { output } => {
                     let mut buf = Vec::new();
                     io::stdin()
@@ -257,16 +322,39 @@ pub(crate) fn run_sanitize(
                     (
                         String::from_utf8_lossy(&buf).into_owned(),
                         output.as_deref(),
+                        "stdin".to_string(),
+                        default_strip_delimiter(None, cli.format),
                     )
                 }
                 InputTarget::File { input, output } => {
                     let text = fs::read_to_string(input)
                         .map_err(|e| (format!("failed to read {}: {e}", input.display()), 1))?;
-                    (text, Some(output.as_path()))
+                    (
+                        text,
+                        Some(output.as_path()),
+                        input.display().to_string(),
+                        default_strip_delimiter(Some(input), cli.format),
+                    )
                 }
             };
-            let stripped =
-                strip_values_from_text(&content, &cli.strip_delimiter, &cli.strip_comment_prefix);
+            let delim = cli.strip_delimiter.as_deref().unwrap_or(default_delim);
+            // Fail closed: emitting the input unchanged would hand every value
+            // to whatever the "stripped" template gets pasted into.
+            let has_content = content.lines().any(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with(cli.strip_comment_prefix.as_str())
+            });
+            if has_content && !content.lines().any(|l| l.contains(delim)) {
+                return Err((
+                    format!(
+                        "--strip-values found no {delim:?} delimiter in {label} — the output \
+                         would keep every value unchanged. Pass --strip-delimiter matching \
+                         the input's key/value syntax (e.g. --strip-delimiter ':' for YAML)."
+                    ),
+                    1,
+                ));
+            }
+            let stripped = strip_values_from_text(&content, delim, &cli.strip_comment_prefix);
             write_output(output_path, stripped.as_bytes()).map_err(|e| (e, 1))?;
         }
         return Ok(());
@@ -307,12 +395,14 @@ pub(crate) fn run_sanitize(
         registry: &registry,
         store: &store,
         profiles: &profiles,
+        fallback_profiles: &fallback_profiles,
         report_builder: report_builder.as_ref(),
         progress: progress_reporter.as_ref(),
         llm_collector: llm_collector.as_ref(),
         entropy_configs: &entropy_configs,
         entropy_histogram_acc: entropy_histogram_acc.as_ref(),
         full_store_pass: false,
+        augmented: None,
     };
 
     let mut had_matches = false;
@@ -362,7 +452,11 @@ pub(crate) fn run_sanitize(
             Arc::clone(&scanner),
             Arc::clone(&store),
             profiles.to_vec(),
-        );
+        )
+        .with_max_depth(cli.max_archive_depth)
+        .with_force_text(cli.force_text)
+        .with_strict(cli.strict)
+        .with_max_structured_size(cli.max_structured_size);
         for target in &phase2_targets {
             if crate::is_interrupted() {
                 break;
@@ -441,14 +535,16 @@ pub(crate) fn run_sanitize(
         ..base_fp
     };
 
-    // Phase 1b — output pass for structured files. Uses the base scanner (so
-    // `for_structured_pass` can strip structure-corrupting patterns) with
+    // Phase 1b — output pass for structured files. Uses the base scanner with
     // `full_store_pass`, building each file's format-preserving scanner from the
     // now fully-populated store (including stdin's values). Sequential, in
     // command-line order, to keep first-writer-wins deterministic for any
-    // base-pattern/entropy values these files contribute.
+    // base-pattern/entropy values these files contribute. A file that skips
+    // the structured pass (parse failure, oversized) is scanned with the
+    // augmented scanner, so it still gets every discovered value.
     let full_fp = FileProcessor {
         full_store_pass: true,
+        augmented: Some(&augmented_scanner),
         ..base_fp
     };
     for target in phase1_targets {

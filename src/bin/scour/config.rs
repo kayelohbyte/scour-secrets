@@ -45,9 +45,9 @@ pub(crate) struct SanitizeConfig {
     /// every team member reproduces identical deterministic output.
     pub(crate) seed_salt_file: Option<PathBuf>,
     /// Local plaintext overlay receiving discovered-value write-back instead of
-    /// the secrets file (`--handoff-file`), relative to the config file
+    /// the secrets file (`--discovered-file`), relative to the config file
     /// location. Keeps a committed secrets file immutable; gitignore this one.
-    pub(crate) handoff_file: Option<PathBuf>,
+    pub(crate) discovered_file: Option<PathBuf>,
 
     // --- Bool scan-behavior flags ----------------------------------------
     /// HMAC-deterministic replacements (`--deterministic`). Requires a password
@@ -57,8 +57,8 @@ pub(crate) struct SanitizeConfig {
     pub(crate) fail_on_match: Option<bool>,
     /// Abort on the first processing error (`--strict`).
     pub(crate) strict: Option<bool>,
-    /// Suppress structured-to-scanner value handoff (`--no-structured-handoff`).
-    pub(crate) no_structured_handoff: Option<bool>,
+    /// Do not write discovered field values back for later runs (`--no-write-back`).
+    pub(crate) no_write_back: Option<bool>,
     /// Disable the field-name signal heuristic (`--no-field-signal`).
     pub(crate) no_field_signal: Option<bool>,
     /// Bypass all structured processors, streaming scanner only (`--force-text`).
@@ -80,9 +80,9 @@ pub(crate) struct SanitizeConfig {
     /// Shannon entropy threshold for high-entropy token detection (`--entropy-threshold`).
     pub(crate) entropy_threshold: Option<f64>,
     /// Log output format: `"human"` or `"json"` (`--log-format`).
-    pub(crate) log_format: Option<String>,
+    pub(crate) log_format: Option<crate::cli_args::LogFormat>,
     /// Log level: off, error, warn, info, debug, trace (`--log-level`).
-    pub(crate) log_level: Option<String>,
+    pub(crate) log_level: Option<crate::cli_args::LogLevel>,
 
     // --- Numeric fields with concrete CLI defaults -----------------------
     /// Streaming chunk size in bytes; default 1 MiB (`--chunk-size`).
@@ -103,7 +103,7 @@ pub(crate) struct SanitizeConfig {
     pub(crate) progress_interval_ms: Option<u64>,
 
     // --- Display flags ---------------------------------------------------
-    /// Suppress all progress output (`--no-progress`).
+    /// Suppress all progress output (same as `--progress off`).
     pub(crate) no_progress: Option<bool>,
     /// Suppress non-error output (`--quiet`).
     pub(crate) quiet: Option<bool>,
@@ -113,14 +113,15 @@ pub(crate) struct SanitizeConfig {
 // Global settings (~/.config/scour-secrets/settings.yaml)
 // ---------------------------------------------------------------------------
 
-/// Load `~/.config/scour-secrets/settings.yaml`. Silently returns defaults when
-/// absent or unreadable. Set `SCOUR_SECRETS_NO_SETTINGS=1` to skip entirely.
-pub(crate) fn load_settings() -> SanitizeConfig {
+/// Load `~/.config/scour-secrets/settings.yaml`. Returns defaults when it is
+/// absent, and an error when it exists but cannot be read or parsed. Set
+/// `SCOUR_SECRETS_NO_SETTINGS=1` to skip it entirely.
+pub(crate) fn load_settings() -> Result<SanitizeConfig, String> {
     if std::env::var("SCOUR_SECRETS_NO_SETTINGS").as_deref() == Ok("1") {
-        return SanitizeConfig::default();
+        return Ok(SanitizeConfig::default());
     }
     let path = global_settings_path();
-    load_yaml_config(&path, "settings")
+    load_yaml_config(&path, "settings file")
 }
 
 // ---------------------------------------------------------------------------
@@ -144,58 +145,61 @@ pub(crate) fn find_project_config_from(dir: &Path) -> Option<PathBuf> {
 ///
 /// Resolution order:
 /// 1. `SCOUR_SECRETS_NO_CONFIG=1` → skip (returns `None`).
-/// 2. `SCOUR_SECRETS_CONFIG=<path>` → use that file if it exists.
+/// 2. `SCOUR_SECRETS_CONFIG=<path>` → that file; an error if it is not a file.
 /// 3. Walk up from CWD looking for `.scour-secrets.yaml`.
-pub(crate) fn find_project_config() -> Option<PathBuf> {
+pub(crate) fn find_project_config() -> Result<Option<PathBuf>, String> {
     if std::env::var("SCOUR_SECRETS_NO_CONFIG").as_deref() == Ok("1") {
-        return None;
+        return Ok(None);
     }
-    if let Ok(explicit) = std::env::var("SCOUR_SECRETS_CONFIG") {
-        let p = PathBuf::from(&explicit);
+    if let Some(explicit) = std::env::var_os("SCOUR_SECRETS_CONFIG") {
+        let p = PathBuf::from(explicit);
         if p.is_file() {
-            return Some(p);
+            return Ok(Some(p));
         }
-        eprintln!("warning: SCOUR_SECRETS_CONFIG={explicit} does not exist — ignoring");
-        return None;
+        return Err(format!(
+            "SCOUR_SECRETS_CONFIG names {}, which is not a file. \
+             Fix the path, or skip project config with SCOUR_SECRETS_NO_CONFIG=1",
+            p.display()
+        ));
     }
-    let cwd = std::env::current_dir().ok()?;
-    find_project_config_from(&cwd)
+    let Ok(cwd) = std::env::current_dir() else {
+        return Ok(None);
+    };
+    Ok(find_project_config_from(&cwd))
 }
 
 /// Parse a `.scour-secrets.yaml` file. Returns `(config, config_dir)` so relative
 /// paths inside the file can be resolved against the file's location.
-/// Silently returns defaults on read or parse error.
-pub(crate) fn load_project_config(path: &Path) -> (SanitizeConfig, PathBuf) {
+/// A file that cannot be read or parsed is an error.
+pub(crate) fn load_project_config(path: &Path) -> Result<(SanitizeConfig, PathBuf), String> {
     let config_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    (load_yaml_config(path, "project config"), config_dir)
+    Ok((load_yaml_config(path, "project config")?, config_dir))
 }
 
 // ---------------------------------------------------------------------------
 // Shared YAML loader
 // ---------------------------------------------------------------------------
 
-fn load_yaml_config(path: &Path, label: &str) -> SanitizeConfig {
+/// Load one config layer. A missing file is an empty layer. A file that
+/// exists but cannot be read or parsed is an error: ignoring it would drop
+/// settings such as `strict` or `exclude_path` without the user noticing.
+fn load_yaml_config(path: &Path, label: &str) -> Result<SanitizeConfig, String> {
     if !path.exists() {
-        return SanitizeConfig::default();
+        return Ok(SanitizeConfig::default());
     }
-    match fs::read_to_string(path) {
-        Ok(text) => serde_yaml_ng::from_str(&text).unwrap_or_else(|e| {
-            eprintln!(
-                "warning: could not parse {} {}: {e} — ignoring",
-                label,
-                path.display()
-            );
-            SanitizeConfig::default()
-        }),
-        Err(e) => {
-            eprintln!(
-                "warning: could not read {} {}: {e} — ignoring",
-                label,
-                path.display()
-            );
-            SanitizeConfig::default()
-        }
-    }
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("could not read {label} {}: {e}", path.display()))?;
+    serde_yaml_ng::from_str(&text).map_err(|e| {
+        format!(
+            "could not parse {label} {}: {e}. Fix the file, or skip it with {}=1",
+            path.display(),
+            if label == "settings file" {
+                "SCOUR_SECRETS_NO_SETTINGS"
+            } else {
+                "SCOUR_SECRETS_NO_CONFIG"
+            }
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -240,8 +244,8 @@ pub(crate) const SETTINGS_TEMPLATE: &str = "\
 # Abort on the first processing error (--strict).
 # strict: false
 
-# Suppress the structured-to-scanner value handoff (--no-structured-handoff).
-# no_structured_handoff: false
+# Do not write discovered field values back for later runs (--no-write-back).
+# no_write_back: false
 
 # Disable the field-name signal heuristic (--no-field-signal).
 # no_field_signal: false
@@ -312,7 +316,7 @@ pub(crate) const SETTINGS_TEMPLATE: &str = "\
 # Log level: off, error, warn (default), info, debug, trace (--log-level).
 # log_level: warn
 
-# Suppress progress output (--no-progress).
+# Suppress progress output (same as --progress off).
 # no_progress: false
 
 # Suppress non-error output entirely (--quiet).
@@ -349,7 +353,7 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
         println!(" (not found — run 'scour-secrets init-hook' to create it)");
     } else {
         println!();
-        let s = load_settings();
+        let s = load_settings().map_err(|e| (e, 1))?;
         show_config_fields(&s, None);
     }
 
@@ -375,8 +379,9 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
             println!("  provisioned: {}", names.join(", "));
         }
         println!(
-            "  --app runs persist discovered values into <app>/secrets.yaml so later\n\
-             \x20 runs re-redact them; pass --no-structured-handoff to skip the write-back."
+            "  --app runs persist discovered values into <app>/discovered.yaml (the\n\
+             \x20 bundle's secrets.yaml is never machine-mutated) so later runs\n\
+             \x20 re-redact them; pass --no-write-back to skip the write-back."
         );
     }
 
@@ -386,7 +391,7 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
         println!("Project config: (skipped — SCOUR_SECRETS_NO_CONFIG=1)");
         return Ok(());
     }
-    match find_project_config() {
+    match find_project_config().map_err(|e| (e, 1))? {
         None => {
             println!(
                 "Project config: (none — no .scour-secrets.yaml found in this directory or its parents)"
@@ -394,7 +399,7 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
         }
         Some(ref path) => {
             println!("Project config: {}", path.display());
-            let (pc, config_dir) = load_project_config(path);
+            let (pc, config_dir) = load_project_config(path).map_err(|e| (e, 1))?;
             show_config_fields(&pc, Some(&config_dir));
         }
     }
@@ -441,12 +446,16 @@ fn show_config_fields(cfg: &SanitizeConfig, config_dir: Option<&Path>) {
         opt("encrypted_secrets:", cfg.encrypted_secrets);
         path_field("profile:", cfg.profile.as_deref(), config_dir);
         path_field("seed_salt_file:", cfg.seed_salt_file.as_deref(), config_dir);
-        path_field("handoff_file:", cfg.handoff_file.as_deref(), config_dir);
+        path_field(
+            "discovered_file:",
+            cfg.discovered_file.as_deref(),
+            config_dir,
+        );
     }
     opt("deterministic:", cfg.deterministic);
     opt("fail_on_match:", cfg.fail_on_match);
     opt("strict:", cfg.strict);
-    opt("no_structured_handoff:", cfg.no_structured_handoff);
+    opt("no_write_back:", cfg.no_write_back);
     opt("no_field_signal:", cfg.no_field_signal);
     opt("force_text:", cfg.force_text);
     opt("include_binary:", cfg.include_binary);
@@ -462,12 +471,9 @@ fn show_config_fields(cfg: &SanitizeConfig, config_dir: Option<&Path>) {
     opt("max_context_matches:", cfg.max_context_matches);
     opt(
         "log_format:",
-        cfg.log_format.as_deref().map(|s| s.to_string()),
+        cfg.log_format.map(|f| f.as_str().to_string()),
     );
-    opt(
-        "log_level:",
-        cfg.log_level.as_deref().map(|s| s.to_string()),
-    );
+    opt("log_level:", cfg.log_level.map(|l| l.as_str().to_string()));
     opt("no_progress:", cfg.no_progress);
     opt("quiet:", cfg.quiet);
 }
@@ -485,7 +491,7 @@ pub(crate) fn run_init(args: &InitArgs) -> Result<(), (String, i32)> {
         global: args.global,
         force: args.force,
         remove: false,
-        app: None,
+        app: vec![],
         secrets_file: None,
         dry_run: args.dry_run,
     };
@@ -591,11 +597,11 @@ secrets_file: secrets.yaml
 encrypted_secrets: true
 profile: profile.yaml
 seed_salt_file: .seed-salt
-handoff_file: .scour-secrets.local.yaml
+discovered_file: .scour-secrets.local.yaml
 deterministic: true
 fail_on_match: true
 strict: true
-no_structured_handoff: true
+no_write_back: true
 no_field_signal: true
 force_text: true
 include_binary: true
@@ -613,7 +619,7 @@ quiet: true
 "#,
         )
         .unwrap();
-        let (cfg, cfg_dir) = load_project_config(&path);
+        let (cfg, cfg_dir) = load_project_config(&path).unwrap();
         assert_eq!(cfg.app, vec!["gitlab", "kubernetes"]);
         assert_eq!(cfg.allow, vec!["localhost", "*.internal"]);
         assert_eq!(cfg.exclude_path, vec!["*.test.yaml"]);
@@ -623,13 +629,13 @@ quiet: true
         assert_eq!(cfg.profile, Some(PathBuf::from("profile.yaml")));
         assert_eq!(cfg.seed_salt_file, Some(PathBuf::from(".seed-salt")));
         assert_eq!(
-            cfg.handoff_file,
+            cfg.discovered_file,
             Some(PathBuf::from(".scour-secrets.local.yaml"))
         );
         assert_eq!(cfg.deterministic, Some(true));
         assert_eq!(cfg.fail_on_match, Some(true));
         assert_eq!(cfg.strict, Some(true));
-        assert_eq!(cfg.no_structured_handoff, Some(true));
+        assert_eq!(cfg.no_write_back, Some(true));
         assert_eq!(cfg.no_field_signal, Some(true));
         assert_eq!(cfg.force_text, Some(true));
         assert_eq!(cfg.include_binary, Some(true));
@@ -640,8 +646,8 @@ quiet: true
         assert_eq!(cfg.max_archive_depth, Some(3));
         assert_eq!(cfg.context_lines, Some(5));
         assert_eq!(cfg.context_keywords, vec!["timeout", "oomkilled"]);
-        assert_eq!(cfg.log_format.as_deref(), Some("json"));
-        assert_eq!(cfg.log_level.as_deref(), Some("debug"));
+        assert_eq!(cfg.log_format, Some(crate::cli_args::LogFormat::Json));
+        assert_eq!(cfg.log_level, Some(crate::cli_args::LogLevel::Debug));
         assert_eq!(cfg.no_progress, Some(true));
         assert_eq!(cfg.quiet, Some(true));
         assert_eq!(cfg_dir, dir.path());
@@ -652,7 +658,7 @@ quiet: true
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".scour-secrets.yaml");
         fs::write(&path, "app:\n  - gitlab\nfail_on_match: true\n").unwrap();
-        let (cfg, _) = load_project_config(&path);
+        let (cfg, _) = load_project_config(&path).unwrap();
         assert_eq!(cfg.app, vec!["gitlab"]);
         assert_eq!(cfg.fail_on_match, Some(true));
         assert!(cfg.strict.is_none());
@@ -660,13 +666,16 @@ quiet: true
     }
 
     #[test]
-    fn load_project_config_returns_default_on_invalid_yaml() {
+    fn load_project_config_rejects_invalid_yaml() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".scour-secrets.yaml");
         fs::write(&path, "this: is: not: valid: ][[[").unwrap();
-        let (cfg, _) = load_project_config(&path);
-        assert!(cfg.app.is_empty());
-        assert!(cfg.fail_on_match.is_none());
+        let err = load_project_config(&path).unwrap_err();
+        assert!(
+            err.contains("could not parse project config") && err.contains(".scour-secrets.yaml"),
+            "{err}"
+        );
+        assert!(err.contains("SCOUR_SECRETS_NO_CONFIG"), "{err}");
     }
 
     #[test]
@@ -674,7 +683,7 @@ quiet: true
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".scour-secrets.yaml");
         fs::write(&path, "secrets_file: secrets.yaml\n").unwrap();
-        let (cfg, cfg_dir) = load_project_config(&path);
+        let (cfg, cfg_dir) = load_project_config(&path).unwrap();
         assert_eq!(cfg.secrets_file, Some(PathBuf::from("secrets.yaml")));
         assert_eq!(cfg_dir, dir.path());
     }
@@ -685,7 +694,7 @@ quiet: true
     fn load_settings_skips_when_env_var_set() {
         let _guard = env_lock();
         std::env::set_var("SCOUR_SECRETS_NO_SETTINGS", "1");
-        let s = load_settings();
+        let s = load_settings().unwrap();
         std::env::remove_var("SCOUR_SECRETS_NO_SETTINGS");
         assert!(s.app.is_empty());
         assert!(s.allow.is_empty());
@@ -700,7 +709,7 @@ quiet: true
         std::env::set_var("APPDATA", dir.path());
         #[cfg(not(windows))]
         std::env::set_var("XDG_CONFIG_HOME", dir.path());
-        let s = load_settings();
+        let s = load_settings().unwrap();
         #[cfg(windows)]
         std::env::remove_var("APPDATA");
         #[cfg(not(windows))]
@@ -724,7 +733,7 @@ quiet: true
         std::env::set_var("APPDATA", dir.path());
         #[cfg(not(windows))]
         std::env::set_var("XDG_CONFIG_HOME", dir.path());
-        let s = load_settings();
+        let s = load_settings().unwrap();
         #[cfg(windows)]
         std::env::remove_var("APPDATA");
         #[cfg(not(windows))]
@@ -739,7 +748,7 @@ quiet: true
     }
 
     #[test]
-    fn load_settings_returns_default_on_malformed_yaml() {
+    fn load_settings_rejects_malformed_yaml() {
         let _guard = env_lock();
         let dir = tempfile::tempdir().unwrap();
         let config_dir = dir.path().join("scour-secrets");
@@ -754,12 +763,17 @@ quiet: true
         std::env::set_var("APPDATA", dir.path());
         #[cfg(not(windows))]
         std::env::set_var("XDG_CONFIG_HOME", dir.path());
-        let s = load_settings();
+        let res = load_settings();
         #[cfg(windows)]
         std::env::remove_var("APPDATA");
         #[cfg(not(windows))]
         std::env::remove_var("XDG_CONFIG_HOME");
-        assert!(s.app.is_empty());
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("could not parse settings file") && err.contains("settings.yaml"),
+            "{err}"
+        );
+        assert!(err.contains("SCOUR_SECRETS_NO_SETTINGS"), "{err}");
     }
 
     // ── find_project_config ──────────────────────────────────────────────────
@@ -770,7 +784,7 @@ quiet: true
         std::env::set_var("SCOUR_SECRETS_NO_CONFIG", "1");
         let result = find_project_config();
         std::env::remove_var("SCOUR_SECRETS_NO_CONFIG");
-        assert!(result.is_none());
+        assert_eq!(result, Ok(None));
     }
 
     #[test]
@@ -783,16 +797,21 @@ quiet: true
         std::env::set_var("SCOUR_SECRETS_CONFIG", path.to_str().unwrap());
         let result = find_project_config();
         std::env::remove_var("SCOUR_SECRETS_CONFIG");
-        assert_eq!(result, Some(path));
+        assert_eq!(result, Ok(Some(path)));
     }
 
     #[test]
-    fn find_project_config_returns_none_for_nonexistent_explicit_path() {
+    fn find_project_config_rejects_nonexistent_explicit_path() {
         let _guard = env_lock();
         std::env::remove_var("SCOUR_SECRETS_NO_CONFIG");
         std::env::set_var("SCOUR_SECRETS_CONFIG", "/nonexistent/path/custom.yaml");
         let result = find_project_config();
         std::env::remove_var("SCOUR_SECRETS_CONFIG");
-        assert!(result.is_none());
+        let err = result.unwrap_err();
+        assert!(
+            err.contains("/nonexistent/path/custom.yaml")
+                && err.contains("SCOUR_SECRETS_NO_CONFIG"),
+            "{err}"
+        );
     }
 }

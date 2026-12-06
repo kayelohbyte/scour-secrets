@@ -10,7 +10,7 @@ use super::*;
 /// `--format` — which a piped stdin *requires* — from silently forcing an
 /// accompanying `.yaml`/`.csv`/… file to be parsed as the stdin format, which
 /// would produce no structured edits and leak that file's escaped values.
-fn effective_file_format_name(input: &Path, cli_format: Option<&str>) -> String {
+fn effective_file_format_name(input: &Path, cli_format: Option<InputFormat>) -> String {
     // The full path (not just the basename) so profile `include` globs with a
     // path component — `group_vars/*.yml`, `.aws/credentials`,
     // `.circleci/config.yml` — match here exactly as they do in the phase
@@ -24,32 +24,12 @@ fn effective_file_format_name(input: &Path, cli_format: Option<&str>) -> String 
         return real;
     }
     match cli_format {
-        Some(fmt) => format_to_ext(fmt)
+        Some(fmt) => fmt
+            .ext()
             .map(|ext| format!("override.{ext}"))
             .unwrap_or(real),
         None => real,
     }
-}
-
-/// Label under which in-place structured field redactions are counted in the
-/// run summary. They cannot be attributed per-category at this layer (the span
-/// `Replacement` carries only byte offsets), so they share one honest bucket;
-/// the scanner's own matches keep their per-pattern labels.
-const FIELD_EDIT_LABEL: &str = "profile-field";
-
-/// Fold `count` in-place structured field edits into `stats` so they appear in
-/// `total_matches` and the run summary. No-op when `count == 0`.
-fn record_field_edits(stats: &mut scour_secrets::scanner::ScanStats, count: usize) {
-    if count == 0 {
-        return;
-    }
-    let count = count as u64;
-    stats.matches_found += count;
-    stats.replacements_applied += count;
-    *stats
-        .pattern_counts
-        .entry(FIELD_EDIT_LABEL.to_string())
-        .or_insert(0) += count;
 }
 
 impl FileProcessor<'_> {
@@ -78,7 +58,7 @@ impl FileProcessor<'_> {
             return Ok(false);
         }
 
-        let filename = effective_file_format_name(input, cli.format.as_deref());
+        let filename = effective_file_format_name(input, cli.format);
 
         // Structured-eligible if the extension is inherently structured OR a
         // loaded profile explicitly targets this file (e.g. a bundle declaring
@@ -165,7 +145,7 @@ impl FileProcessor<'_> {
             return Ok(());
         }
 
-        let filename = effective_file_format_name(input, cli.format.as_deref());
+        let filename = effective_file_format_name(input, cli.format);
 
         // Mirror the output pass: a file is structured-eligible if its extension
         // is structured OR a loaded profile explicitly targets it (custom
@@ -208,55 +188,12 @@ impl FileProcessor<'_> {
         let input_bytes =
             fs::read(input).map_err(|e| format!("failed to read {}: {e}", input.display()))?;
         // Populate the store as a side effect; the produced bytes/edits are
-        // discarded. Prefer edit mode so discovery handles the same inputs the
-        // output pass does (multi-document YAML, source-escaped values); fall
-        // back to the literal structured pass for processors without span edits.
-        let discovery = match try_structured_edits(
-            &input_bytes,
-            &filename,
-            fp.registry,
-            fp.store,
-            fp.profiles,
-        ) {
-            // Discovery discards the produced bytes and edit count; only the
-            // store side effect and any error matter here.
-            Some(Ok((v, _count))) => Some(Ok(v)),
-            // Strict mode surfaces the edit-pass error. Otherwise fall back
-            // to the literal structured pass so the file's field values
-            // still populate the shared store — mirroring the output path
-            // (`structured_base_bytes`). Without this, a value the strict
-            // span parser rejects but the legacy parser accepts is never
-            // discovered, the augmented scanner is built without it, and the
-            // same value leaks from *another* file (comment / plain text /
-            // unmatched field).
-            Some(Err(e)) if cli.strict => Some(Err(e)),
-            Some(Err(e)) => {
-                warn!(error = %e, file = %input.display(), "structured edit pass failed during discovery, trying literal pass");
-                try_structured_processing(
-                    &input_bytes,
-                    &filename,
-                    fp.registry,
-                    fp.store,
-                    fp.profiles,
-                )
-            }
-            None => try_structured_processing(
-                &input_bytes,
-                &filename,
-                fp.registry,
-                fp.store,
-                fp.profiles,
-            ),
-        };
-        if let Some(Err(e)) = discovery {
-            if cli.strict {
-                return Err(format!(
-                    "structured discovery failed for {}: {e}",
-                    input.display()
-                ));
-            }
-            warn!(error = %e, file = %input.display(), "structured discovery failed; continuing");
-        }
+        // discarded. The shared pipeline runs the same edit-then-literal
+        // structured pass the output does, so discovery records every value
+        // the output pass would redact (strict: the first error aborts).
+        fp.pipeline()
+            .discover(&input_bytes, &filename)
+            .map_err(|e| format!("structured discovery failed for {}: {e}", input.display()))?;
         Ok(())
     }
 
@@ -273,22 +210,33 @@ impl FileProcessor<'_> {
         let fp = self;
         let mut had_matches = false;
 
-        let store_snapshot = if fp.full_store_pass {
-            scour_secrets::store::StoreSnapshot::start()
-        } else {
-            fp.store.snapshot()
-        };
-        {
+        // The streaming processor never holds the whole file, so entropy
+        // detection cannot run over it.
+        fp.pipeline()
+            .entropy_skipped(
+                &input.display().to_string(),
+                "structured file over --max-structured-size is processed by streaming",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let mapped = {
             let mut reader = BufReader::new(
                 fs::File::open(input)
                     .map_err(|e| format!("failed to open {}: {e}", input.display()))?,
             );
-            streaming_proc
-                .process_stream(&mut reader, &mut io::sink(), &streaming_profile, fp.store)
-                .map_err(|e| format!("structured pass 1 failed for {}: {e}", input.display()))?;
-        }
+            let (pass, mapped) = scour_secrets::record_mapped(|| {
+                streaming_proc.process_stream(
+                    &mut reader,
+                    &mut io::sink(),
+                    &streaming_profile,
+                    fp.store,
+                )
+            });
+            pass.map_err(|e| format!("structured pass 1 failed for {}: {e}", input.display()))?;
+            mapped
+        };
         let per_file_scanner = Arc::new(
-            build_format_preserving_scanner(fp.scanner, fp.store, store_snapshot)
+            build_format_preserving_scanner(&fp, &mapped)
                 .map_err(|e| format!("failed to build per-file scanner: {e}"))?,
         );
         let ext = filename.rsplit('.').next().unwrap_or("unknown");
@@ -502,24 +450,22 @@ impl FileProcessor<'_> {
 
         let input_bytes =
             fs::read(input).map_err(|e| format!("failed to read {}: {e}", input.display()))?;
-        let store_snapshot = if fp.full_store_pass {
-            scour_secrets::store::StoreSnapshot::start()
-        } else {
-            fp.store.snapshot()
-        };
 
         let label = format!("Processing structured {}", input.display());
         with_progress_scope(fp.progress, &label, move |_| {
             // Prefer span-based edit mode (exact, format-preserving, leak-free);
             // fall back to the literal structured pass, then to the plain scanner.
-            let structured_base = structured_base_bytes(&input_bytes, filename, &fp, cli.strict)?;
+            let structured_base = structured_base_bytes(&input_bytes, filename, &fp)?;
 
             let (output_bytes, method, fallback_stats, field_edits) = match structured_base {
-                Some((base, edit_count)) => {
+                Some(scour_secrets::pipeline::StructuredOutput {
+                    bytes: base,
+                    field_edits: edit_count,
+                    mapped,
+                }) => {
                     let ext = filename.rsplit('.').next().unwrap_or("unknown");
-                    let per_file_scanner =
-                        build_format_preserving_scanner(fp.scanner, fp.store, store_snapshot)
-                            .map_err(|e| format!("failed to build per-file scanner: {e}"))?;
+                    let per_file_scanner = build_format_preserving_scanner(&fp, &mapped)
+                        .map_err(|e| format!("failed to build per-file scanner: {e}"))?;
                     // Scan the structured-redacted bytes for cross-occurrence
                     // (values in comments / unstructured regions) and base patterns.
                     let (scanned_bytes, scan_stats) = scanner_fallback(&per_file_scanner, &base)?;
@@ -531,7 +477,7 @@ impl FileProcessor<'_> {
                     )
                 }
                 None => {
-                    let (out, stats) = scanner_fallback(fp.scanner, &input_bytes)?;
+                    let (out, stats) = scanner_fallback(fp.plain_scanner(), &input_bytes)?;
                     (out, "scanner".into(), Some(stats), 0)
                 }
             };
@@ -540,8 +486,8 @@ impl FileProcessor<'_> {
             // Field values edited in place are never re-matched by the scanner
             // (the bytes are already redacted), so fold them into the stats here
             // or they would be invisible to the run summary / total.
-            record_field_edits(&mut stats, field_edits);
-            let output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp);
+            scour_secrets::pipeline::record_field_edits(&mut stats, field_edits);
+            let output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp)?;
             // Normalise bytes_processed/bytes_output to the file's actual sizes.
             stats.bytes_processed = input_bytes.len() as u64;
             stats.bytes_output = output_bytes.len() as u64;
@@ -580,14 +526,15 @@ impl FileProcessor<'_> {
                 let (stats, locs, locs_truncated) = if entropy_active {
                     let mut buf: Vec<u8> = Vec::new();
                     let (mut s, locs, tr) = scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         &mut buf,
                         Some(sz),
                         make_scan_callback(progress.clone(), &progress_label),
                         cli.max_match_locations,
                     )?;
-                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, &ent_cfgs, &store_arc);
+                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, &ent_cfgs, &store_arc)
+                        .map_err(|e| format!("entropy pass failed: {e}"))?;
                     merge_entropy_counts(&mut s, ent_lc);
                     if let Some(acc) = fp.entropy_histogram_acc {
                         accumulate_entropy_histogram(acc, &buf, &ent_cfgs);
@@ -595,7 +542,7 @@ impl FileProcessor<'_> {
                     (s, locs, tr)
                 } else {
                     scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         io::sink(),
                         Some(sz),
@@ -633,7 +580,7 @@ impl FileProcessor<'_> {
                     );
                     let mut buf: Vec<u8> = Vec::new();
                     let (mut stats, locs, locs_truncated) = scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         &mut buf,
                         Some(file_size(input)?),
@@ -643,7 +590,7 @@ impl FileProcessor<'_> {
                     if crate::is_interrupted() {
                         return Err("interrupted — partial output discarded".into());
                     }
-                    buf = apply_entropy_inplace(buf, &mut stats, fp);
+                    buf = apply_entropy_inplace(buf, &mut stats, fp)?;
                     if stats.matches_found > 0 {
                         had_matches = true;
                     }
@@ -677,7 +624,7 @@ impl FileProcessor<'_> {
                     let mut atomic_writer = AtomicFileWriter::new(out_path)
                         .map_err(|e| format!("failed to create output: {e}"))?;
                     let (stats, locs, locs_truncated) = scan_with_locations(
-                        fp.scanner,
+                        fp.plain_scanner(),
                         reader,
                         &mut atomic_writer,
                         Some(file_size(input)?),
@@ -729,14 +676,14 @@ impl FileProcessor<'_> {
                 );
                 let mut buf: Vec<u8> = Vec::new();
                 let (mut stats, locs, locs_truncated) = scan_with_locations(
-                    fp.scanner,
+                    fp.plain_scanner(),
                     reader,
                     &mut buf,
                     Some(sz),
                     make_scan_callback(progress.clone(), &progress_label),
                     cli.max_match_locations,
                 )?;
-                buf = apply_entropy_inplace(buf, &mut stats, fp);
+                buf = apply_entropy_inplace(buf, &mut stats, fp)?;
                 if stats.matches_found > 0 {
                     had_matches = true;
                 }
@@ -756,6 +703,14 @@ impl FileProcessor<'_> {
                         .map_err(|e| format!("failed to write to stdout: {e}"))?;
                 }
             } else {
+                if entropy_active {
+                    fp.pipeline()
+                        .entropy_skipped(
+                            &input.display().to_string(),
+                            "file too large to buffer for stdout; use -o/--output",
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
                 if cli.extract_context {
                     warn!(
                         file = %input.display(),
@@ -771,7 +726,7 @@ impl FileProcessor<'_> {
                 );
                 let writer = BufWriter::new(io::stdout().lock());
                 let (stats, locs, locs_truncated) = scan_with_locations(
-                    fp.scanner,
+                    fp.plain_scanner(),
                     reader,
                     writer,
                     Some(sz),

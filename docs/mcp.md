@@ -1,26 +1,38 @@
 # MCP Reference
 
-The `scour-secrets-mcp` binary wraps the `scour-secrets` CLI as a Model Context Protocol server. All sensitive data processing happens inside the audited Rust CLI — the MCP layer handles only protocol framing. This means files are sanitized **before** their contents enter the LLM context window.
+`scour-secrets mcp` runs the `scour-secrets` binary as a Model Context Protocol server. It is built on [rmcp](https://github.com/modelcontextprotocol/rust-sdk), the official Rust SDK, and speaks protocol 2026-07-28 as well as 2025-11-25 and earlier. Every tool call runs the audited sanitize pipeline, so files are sanitized **before** their contents enter the LLM context window.
 
 ---
 
 ## Installation
 
-Download the `scour-secrets-mcp` binary for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page (no Deno or Node required — the runtime is embedded).
+The server is part of the `scour-secrets` binary: download it for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page, or build it with `cargo install scour-secrets` (Rust 1.89 or later). There is no second program to install.
 
-Alternatively, run from source with [Deno](https://deno.land) 2.x (no compile step):
+Register it with your client by running the binary with `mcp` as its argument:
 
 ```bash
-SCOUR_SECRETS_BIN=/usr/local/bin/scour-secrets \
-  deno run --allow-run --allow-env --allow-read --allow-write \
-  mcp/src/index.ts
+claude mcp add scour-secrets -- /usr/local/bin/scour-secrets mcp
 ```
+
+```json
+{ "mcpServers": { "scour-secrets": { "command": "/usr/local/bin/scour-secrets", "args": ["mcp"] } } }
+```
+
+`scour-secrets mcp` serves over stdio. `scour-secrets mcp --http [PORT]` runs it as a [persistent daemon](#running-as-a-persistent-daemon) on `127.0.0.1` (port 6277 by default).
+
+What the server offers besides the ten tools:
+
+- **Tool annotations.** Each tool says whether it is read-only (`scan`, `test_pattern`, `test_allowlist`, `strip_config_values`, the `list_*` tools) or may write files (`sanitize`, `init`, `build_secrets`), so clients can skip the approval prompt for read-only calls.
+- **Structured results.** Tools that return JSON also return it as `structuredContent` and publish an `outputSchema`, alongside the same text content.
+- **Prompts.** The three `llm_template` templates (`troubleshoot`, `review-config`, `review-security`) are also MCP prompts. Each takes a `path` or `content` argument (plus optional `app` and `namespace`), sanitizes it, and returns the finished prompt.
+
+Every tool call runs the CLI in a child process with a scrubbed environment: the child can be killed at `SCOUR_SECRETS_MCP_TIMEOUT_MS`, and the memory that held your data goes back to the OS when it exits. Content and test values travel over the child's stdin and passwords over its environment, never its argv.
 
 ---
 
 ## Keeping Secrets Out of the Context Window
 
-This is the core purpose of the MCP integration. The `files` parameter takes a **file path**, not file contents. `scour-secrets-mcp` opens and processes the file as a subprocess — raw bytes never enter the MCP transport or the LLM context window. The agent passes a path string and receives sanitized text back. It never sees the original.
+This is the core purpose of the MCP integration. The `files` parameter takes a **file path**, not file contents. `scour-secrets mcp` opens and processes the file in a subprocess — raw bytes never enter the MCP transport or the LLM context window. The agent passes a path string and receives sanitized text back. It never sees the original.
 
 ```
 Agent                    MCP server          scour-secrets binary
@@ -47,9 +59,9 @@ The MCP path prevents the agent from reading raw content *through the scour-secr
 | VS Code (Copilot) | Yes | ✗ (`.copilotignore` is indexing-only, not a security boundary) | No — daemon + [mcp-remote](https://github.com/modelcontextprotocol/mcp-remote) shim enables service-user isolation |
 | ChatGPT / Gemini | No direct filesystem access | ✗ | N/A — files must be explicitly uploaded |
 
-For **Claude Code, OpenCode, and Cursor**: deny rules block the agent's direct file reads but leave MCP subprocess calls unaffected — scour-secrets-mcp can be spawned on-demand and will still access the files.
+For **Claude Code, OpenCode, and Cursor**: deny rules block the agent's direct file reads but leave MCP subprocess calls unaffected — `scour-secrets mcp` can be spawned on demand and will still access the files.
 
-For **OpenAI Codex**: deny rules are enforced by the OS sandbox (Seatbelt on macOS, bubblewrap on Linux). All child processes inherit the sandbox, including an on-demand `scour-secrets-mcp`. To allow scour-secrets-mcp to access denied files, run it as a **persistent daemon outside the Codex sandbox** — connect Codex to the already-running MCP server rather than having Codex spawn it.
+For **OpenAI Codex**: deny rules are enforced by the OS sandbox (Seatbelt on macOS, bubblewrap on Linux). All child processes inherit the sandbox, including an on-demand `scour-secrets mcp`. To allow it to access denied files, run it as a **persistent daemon outside the Codex sandbox** — connect Codex to the already-running MCP server rather than having Codex spawn it.
 
 For **VS Code**: there is no built-in path deny mechanism. `.copilotignore` prevents Copilot from indexing files but does not block the agent from reading them explicitly. OS-level file permissions (service-user model) are the effective control; pair them with the [persistent daemon](#running-as-a-persistent-daemon) and the [mcp-remote](https://github.com/modelcontextprotocol/mcp-remote) shim to enforce the service-user boundary. See [VS Code: Limit Exposure with `.copilotignore` and `mcp-remote`](#vs-code-copilot-limit-exposure-with-copilotignore-and-mcp-remote).
 
@@ -93,7 +105,7 @@ OS-level permissions work against every agent regardless of its built-in deny me
                      │ read access (OS-enforced)
                      ▼
    ┌─────────────────────────────────────┐
-   │  scour-secrets-mcp daemon           │
+   │  scour-secrets mcp daemon           │
    │  runs as: scour-secrets-svc         │
    │  binds:   127.0.0.1 + bearer token  │
    └────────────────┬────────────────────┘
@@ -106,7 +118,7 @@ OS-level permissions work against every agent regardless of its built-in deny me
    └─────────────────────────────────────┘
 ```
 
-The agent can only reach the data through the daemon, and the daemon only returns sanitized bytes. For this to hold, `scour-secrets-mcp` must run as `scour-secrets-svc` — which requires the [persistent daemon](#running-as-a-persistent-daemon) setup below. When AI tools spawn `scour-secrets-mcp` on demand it inherits the login user's permissions, so on-demand mode cannot access files owned exclusively by the service user.
+The agent can only reach the data through the daemon, and the daemon only returns sanitized bytes. For this to hold, `scour-secrets mcp` must run as `scour-secrets-svc` — which requires the [persistent daemon](#running-as-a-persistent-daemon) setup below. When AI tools spawn `scour-secrets mcp` on demand it inherits the login user's permissions, so on-demand mode cannot access files owned exclusively by the service user.
 
 **Create the service user once:**
 
@@ -151,7 +163,7 @@ Pick this when you iterate on patterns/profiles frequently, are confident in you
 
 ### Running as a Persistent Daemon
 
-Run `scour-secrets-mcp` as a system service with `--http`. The server binds to `127.0.0.1` only on port **6277** by default and requires a bearer token on every request — set via `SCOUR_SECRETS_MCP_HTTP_TOKEN`. AI tools connect to the already-running server rather than spawning it, so the daemon's user and file permissions are independent of the AI tool. Pass `--http <n>` to bind to a different port; update the port in your client config to match.
+Run `scour-secrets mcp --http` as a system service. The server binds to `127.0.0.1` only on port **6277** by default and requires a bearer token on every request — set via `SCOUR_SECRETS_MCP_HTTP_TOKEN`. AI tools connect to the already-running server rather than spawning it, so the daemon's user and file permissions are independent of the AI tool. Pass `--http <n>` to bind to a different port; update the port in your client config to match.
 
 **Generate a token:**
 
@@ -172,12 +184,12 @@ openssl rand -hex 32
   <key>UserName</key>          <string>scour-secrets-svc</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/scour-secrets-mcp</string>
+    <string>/usr/local/bin/scour-secrets</string>
+    <string>mcp</string>
     <string>--http</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>SCOUR_SECRETS_BIN</key>             <string>/usr/local/bin/scour-secrets</string>
     <key>SCOUR_SECRETS_SECRETS_DIR</key>     <string>/var/scour/secrets</string>
     <key>SCOUR_SECRETS_MCP_HTTP_TOKEN</key>  <string>YOUR_TOKEN_HERE</string>
   </dict>
@@ -201,7 +213,6 @@ Store secrets in a separate environment file rather than inline in the unit — 
 ```bash
 sudo mkdir -p /etc/scour-secrets-mcp
 sudo tee /etc/scour-secrets-mcp/env > /dev/null <<'EOF'
-SCOUR_SECRETS_BIN=/usr/local/bin/scour-secrets
 SCOUR_SECRETS_SECRETS_DIR=/var/scour/secrets
 SCOUR_SECRETS_MCP_HTTP_TOKEN=YOUR_TOKEN_HERE
 EOF
@@ -210,20 +221,20 @@ sudo chmod 0600 /etc/scour-secrets-mcp/env
 
 ```ini
 [Unit]
-Description=scour-secrets-mcp daemon
+Description=scour-secrets MCP daemon
 After=network.target
 
 [Service]
 User=scour-secrets-svc
-ExecStart=/usr/local/bin/scour-secrets-mcp --http
+ExecStart=/usr/local/bin/scour-secrets mcp --http
 EnvironmentFile=/etc/scour-secrets-mcp/env
 Restart=always
 RestartSec=1
 
 # --- Hardening (defense in depth) -----------------------------------------
-# The shipped binary is granted broad Deno --allow-read/--allow-write so it can
-# open whatever file paths an agent legitimately asks it to sanitize; it is NOT
-# self-confined. Scope its filesystem reach at the OS layer instead.
+# The server opens whatever file paths an agent legitimately asks it to
+# sanitize (within its path guards); it is NOT self-confined. Scope its
+# filesystem reach at the OS layer instead.
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
@@ -251,10 +262,9 @@ sudo systemctl enable --now scour-secrets-mcp
 NSSM wraps any executable as a Windows service and handles env vars, stdout/stderr, and auto-restart.
 
 ```powershell
-nssm install scour-secrets-mcp "C:\Program Files\scour-secrets\scour-secrets-mcp.exe"
-nssm set scour-secrets-mcp AppParameters "--http"
+nssm install scour-secrets-mcp "C:\Program Files\scour-secrets\scour-secrets.exe"
+nssm set scour-secrets-mcp AppParameters "mcp --http"
 nssm set scour-secrets-mcp AppEnvironmentExtra `
-  "SCOUR_SECRETS_BIN=C:\Program Files\scour-secrets\scour-secrets.exe" `
   "SCOUR_SECRETS_SECRETS_DIR=C:\ProgramData\scour-secrets\secrets" `
   "SCOUR_SECRETS_MCP_HTTP_TOKEN=YOUR_TOKEN_HERE"
 nssm set scour-secrets-mcp AppStderr "C:\ProgramData\scour-secrets\logs\scour-secrets-mcp.log"
@@ -310,7 +320,7 @@ mcp_servers:
 
 Refer to the [Codex permissions documentation](https://developers.openai.com/codex/permissions#filesystem-permissions) for the latest config schema — the MCP server format may vary by Codex CLI version.
 
-> **Single-session limit:** The HTTP daemon maintains one active MCP session at a time. When the AI tool disconnects cleanly (sends the MCP DELETE request), the daemon exits and the service manager restarts it automatically — the next connection gets a fresh session. This covers the common case: Claude Code, OpenCode, and most clients send DELETE on shutdown or session end. Unclean disconnects (process crash, kill signal) leave the daemon in a stuck state; the service manager cannot detect these without a health-check probe, so a manual `launchctl kickstart`/`systemctl restart`/`nssm restart` is required after an unclean exit.
+> **Sessions:** clients on protocol 2026-07-28 are served without sessions. Each older client gets its own session, and several clients can connect at once; closing one session (the MCP DELETE request) does not stop the daemon. A client that disconnects without closing leaves only its own session behind, so no restart is needed after a crash.
 
 > **Security notes:**
 > - The token is the only access control. Treat it like a password — rotate by updating the service config, reloading the daemon, and updating your client configs.
@@ -318,13 +328,13 @@ Refer to the [Codex permissions documentation](https://developers.openai.com/cod
 > - The token travels in plaintext over loopback. This is acceptable for local use (sniffing loopback requires root). For remote deployment, put a TLS-terminating reverse proxy (e.g. Caddy) in front.
 > - Do not put the token in project-scope `.mcp.json` — it will end up in version control.
 > - Service configuration files containing the token must be mode `0600` (shown above for macOS and Linux).
-> - **What the daemon logs:** only a startup message (`scour-secrets-mcp daemon ready on 127.0.0.1:<port>`) and unhandled error class names. It never logs request bodies, file paths, file content, or the `Authorization` header. The sanitize subprocess is audited separately — its output is always the redacted result, never raw secrets.
+> - **What the daemon logs:** only a startup message (`scour-secrets mcp daemon ready on 127.0.0.1:<port>`) and fatal startup errors. It never logs request bodies, file paths, file content, or the `Authorization` header. The sanitize subprocess is audited separately — its output is always the redacted result, never raw secrets.
 
 ### Containerized Agent, Host-Side Daemon (Mount-Namespace Isolation)
 
 The per-tool deny rules above all share a weakness: they are enforced *inside* the agent, and each tool does it differently (or not at all). Running the AI tool in a container inverts the model — instead of telling the agent which files it may not read, you build it a world in which the sensitive files do not exist. The kernel's mount namespace is the boundary, it applies identically to every agent, and there is nothing to configure per tool.
 
-The setup: the agent runs in a container whose bind mounts cover only the project workspace. `scour-secrets` and `scour-secrets-mcp` run **on the host** as a [persistent daemon](#running-as-a-persistent-daemon). Sensitive paths — the secrets store, `/var/log`, production configs — are simply never mounted into the container. The agent's only route to that data is the MCP HTTP endpoint, and the daemon only ever returns sanitized bytes.
+The setup: the agent runs in a container whose bind mounts cover only the project workspace. `scour-secrets mcp` runs **on the host** as a [persistent daemon](#running-as-a-persistent-daemon). Sensitive paths — the secrets store, `/var/log`, production configs — are simply never mounted into the container. The agent's only route to that data is the MCP HTTP endpoint, and the daemon only ever returns sanitized bytes.
 
 ```
 Host                                        Container
@@ -334,7 +344,7 @@ Host                                        Container
 │  /var/log/, /etc/gitlab/, …   │           │  sensitive paths: NOT MOUNTED  │
 │         │                     │           │  — no deny rule needed, the    │
 │         ▼ reads               │           │    paths don't exist here      │
-│  scour-secrets-mcp daemon     │   HTTP +  │            │                   │
+│  scour-secrets mcp daemon     │   HTTP +  │            │                   │
 │  binds 127.0.0.1:6277         │◀─ bearer ─│            ▼                   │
 │  returns sanitized text only  │   token   │  MCP client → host gateway     │
 └───────────────────────────────┘           └────────────────────────────────┘
@@ -411,7 +421,7 @@ docker run -it --rm --network=host \
 > - **The token is still the access control.** Anything in the container holding the token can request a *sanitized* copy of any file the daemon's user can read. Sanitized is not the same as harmless — pattern gaps happen. Keep the daemon scoped with the [service-user model](#file-system-permissions-all-tools) and systemd `ReadOnlyPaths` so the reachable set is only what you intend to share.
 > - **Don't undo the boundary with mounts.** Bind-mounting the secrets store or log directories into the container "for convenience" defeats the entire model. The only shared mount should be the project workspace and, optionally, the sanitized-output scratch directory.
 > - **Loopback caveat on shared hosts:** with `--network=host` (Linux) the container also reaches every other loopback service on the host, and on a multi-user machine any local user can attempt connections to the daemon port — the bearer token is what rejects them. On Docker Desktop, `host.docker.internal` is reachable from *every* container on the machine; the token is likewise the gate.
-> - The [single-session limit](#running-as-a-persistent-daemon) applies as usual: one active MCP session at a time, with the service manager restarting the daemon between clean sessions.
+> - Several agents (or containers) can share one daemon: each holds its own session, and all of them present the same token.
 
 ### OpenCode: Block Direct Reads with `permission.read`
 
@@ -501,7 +511,7 @@ Codex uses a TOML permission profile with `deny` rules enforced at the OS level 
 
 `deny` blocks both reads and writes. Narrower rules take precedence over broader ones at the same path level.
 
-**Important:** because enforcement is OS-level, all child processes inherit the sandbox — including `scour-secrets-mcp` if Codex spawns it on demand. To allow scour-secrets-mcp to access denied paths, run it as a **persistent daemon** and connect Codex to the already-running server via HTTP. See [Running as a Persistent Daemon](#running-as-a-persistent-daemon).
+**Important:** because enforcement is OS-level, all child processes inherit the sandbox — including `scour-secrets mcp` if Codex spawns it on demand. To allow it to access denied paths, run it as a **persistent daemon** and connect Codex to the already-running server via HTTP. See [Running as a Persistent Daemon](#running-as-a-persistent-daemon).
 
 Refer to the [Codex permissions documentation](https://developers.openai.com/codex/permissions#filesystem-permissions) for the full profile schema and platform-specific notes.
 
@@ -560,22 +570,20 @@ sudo chmod 0600 /var/scour/secrets/acme-corp/.password
 
 ## IDE & Editor Setup
 
-All configurations assume `scour-secrets-mcp` is at `/usr/local/bin/scour-secrets-mcp` and `scour-secrets` is at `/usr/local/bin/scour-secrets`. Adjust paths to match your installation.
+All configurations assume `scour-secrets` is at `/usr/local/bin/scour-secrets`. Adjust paths to match your installation.
 
 ### Claude Code
 
 Add at **project scope** (writes `.mcp.json` in the repo root, checked into version control):
 
 ```bash
-claude mcp add --scope project scour-secrets /usr/local/bin/scour-secrets-mcp \
-  -e SCOUR_SECRETS_BIN=/usr/local/bin/scour-secrets
+claude mcp add --scope project scour-secrets -- /usr/local/bin/scour-secrets mcp
 ```
 
 Add at **user scope** (available across all your projects):
 
 ```bash
-claude mcp add --scope user scour-secrets /usr/local/bin/scour-secrets-mcp \
-  -e SCOUR_SECRETS_BIN=/usr/local/bin/scour-secrets
+claude mcp add --scope user scour-secrets -- /usr/local/bin/scour-secrets mcp
 ```
 
 Or write `.mcp.json` at the repo root manually:
@@ -584,10 +592,8 @@ Or write `.mcp.json` at the repo root manually:
 {
   "mcpServers": {
     "scour-secrets": {
-      "command": "/usr/local/bin/scour-secrets-mcp",
-      "env": {
-        "SCOUR_SECRETS_BIN": "/usr/local/bin/scour-secrets"
-      }
+      "command": "/usr/local/bin/scour-secrets",
+      "args": ["mcp"]
     }
   }
 }
@@ -601,11 +607,8 @@ Or write `.mcp.json` at the repo root manually:
 {
   "mcpServers": {
     "scour-secrets": {
-      "command": "/usr/local/bin/scour-secrets-mcp",
-      "args": [],
-      "env": {
-        "SCOUR_SECRETS_BIN": "/usr/local/bin/scour-secrets"
-      }
+      "command": "/usr/local/bin/scour-secrets",
+      "args": ["mcp"]
     }
   }
 }
@@ -626,10 +629,8 @@ Requires VS Code 1.99 or later with the GitHub Copilot extension.
   "servers": {
     "scour-secrets": {
       "type": "stdio",
-      "command": "/usr/local/bin/scour-secrets-mcp",
-      "env": {
-        "SCOUR_SECRETS_BIN": "/usr/local/bin/scour-secrets"
-      }
+      "command": "/usr/local/bin/scour-secrets",
+      "args": ["mcp"]
     }
   }
 }
@@ -666,11 +667,8 @@ Restart VS Code after editing the file.
 {
   "servers": {
     "scour-secrets": {
-      "command": "/usr/local/bin/scour-secrets-mcp",
-      "args": [],
-      "env": {
-        "SCOUR_SECRETS_BIN": "/usr/local/bin/scour-secrets"
-      }
+      "command": "/usr/local/bin/scour-secrets",
+      "args": ["mcp"]
     }
   }
 }
@@ -714,9 +712,8 @@ require("avante").setup({
   "mcp": {
     "scour-secrets": {
       "type": "local",
-      "command": ["/usr/local/bin/scour-secrets-mcp"],
+      "command": ["/usr/local/bin/scour-secrets", "mcp"],
       "environment": {
-        "SCOUR_SECRETS_BIN": "/usr/local/bin/scour-secrets",
         "PATH": "{env:PATH}"
       }
     }
@@ -732,7 +729,6 @@ require("avante").setup({
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `SCOUR_SECRETS_BIN` | `scour-secrets` | Path to the `scour-secrets` binary. |
 | `SCOUR_SECRETS_MCP_HTTP_TOKEN` | _(unset)_ | Bearer token required when running in HTTP daemon mode (`--http`). Must be set; the server refuses to start without it when `--http` is used. |
 | `SCOUR_SECRETS_MCP_MAX_CONTENT_BYTES` | `524288` (512 KB) | Per-call inline content size limit. |
 | `SCOUR_SECRETS_MCP_TIMEOUT_MS` | `60000` (60 s) | Subprocess timeout — kills the CLI and returns an error if exceeded. |

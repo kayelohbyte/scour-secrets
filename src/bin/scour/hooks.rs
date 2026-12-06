@@ -124,33 +124,35 @@ pub(crate) fn sh_quote(s: &str) -> String {
 
 /// Build the sanitize flags string for the hook invocation, based on the
 /// configured options.  Values are shell-quoted so paths with spaces work.
+/// A relative secrets path resolves against the repository root (`$_root`
+/// in the script), where git runs hooks; the scan hooks run from a temporary
+/// tree, so a bare relative path would not resolve there. A path that starts
+/// at a root (`/home/me/s.yaml`) is kept as is: the hook runs under `sh`,
+/// where that is absolute even on Windows, where Rust treats it as relative.
 pub(crate) fn build_hook_flags(args: &InstallHookArgs) -> String {
     let mut flags: Vec<String> = Vec::new();
-    if let Some(ref app) = args.app {
-        flags.push(format!("--app {}", sh_quote(app)));
+    if !args.app.is_empty() {
+        flags.push(format!("--app {}", sh_quote(&args.app.join(","))));
     }
     if let Some(ref s) = args.secrets_file {
-        flags.push(format!("-s {}", sh_quote(&s.to_string_lossy())));
+        let quoted = sh_quote(&s.to_string_lossy());
+        if s.is_absolute() || s.has_root() {
+            flags.push(format!("-s {quoted}"));
+        } else {
+            flags.push(format!("-s \"$_root\"/{quoted}"));
+        }
     }
     flags.join(" ")
 }
 
-/// Build the complete POSIX sh hook script for pre-commit scan mode.
-pub(crate) fn hook_script_pre_commit_scan(flags: &str) -> String {
+/// The preamble every hook shares after the skip check: `scour-secrets` on
+/// PATH at a recent enough version, a temp dir `$_tmp` removed on exit, the
+/// repository root `$_root`, and the project config exported as
+/// `SCOUR_SECRETS_CONFIG` (the scan hooks run from a temp tree, where the
+/// usual walk up from the current directory would not find it).
+fn hook_preamble() -> String {
     format!(
-        r#"#!/bin/sh
-{marker}
-# requires scour-secrets >= {min_version}
-# Scans staged files for secrets before each commit.
-# Skip for one commit:  SCOUR_SECRETS_SKIP=1 git commit ...
-# Uninstall:            scour-secrets install-hook --remove
-
-[ "${{SCOUR_SECRETS_SKIP:-0}}" = "1" ] && exit 0
-
-STAGED=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null)
-[ -z "$STAGED" ] && exit 0
-
-if ! command -v scour-secrets >/dev/null 2>&1; then
+        r#"if ! command -v scour-secrets >/dev/null 2>&1; then
   printf 'scour-secrets: not found in PATH — hook skipped\n' >&2
   exit 0
 fi
@@ -162,23 +164,127 @@ if [ -n "$_ver" ] && [ "$(printf '%s\n' "$_req" "$_ver" | sort -V | head -1)" !=
   exit 1
 fi
 
-# shellcheck disable=SC2086
-printf '%s\n' "$STAGED" | tr '\n' '\0' | xargs -0 \
-  scour-secrets --dry-run --fail-on-match {flags}
+_tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/scour-secrets-hook.XXXXXX") || exit 1
+trap 'rm -rf "$_tmp"' EXIT
+_root=$(git rev-parse --show-toplevel) || exit 1
 
-EXIT=$?
-if [ "$EXIT" -eq 2 ]; then
+if [ -z "${{SCOUR_SECRETS_CONFIG:-}}" ] && [ "${{SCOUR_SECRETS_NO_CONFIG:-0}}" != "1" ]; then
+  _d=$_root
+  while :; do
+    if [ -f "$_d/.scour-secrets.yaml" ]; then
+      SCOUR_SECRETS_CONFIG="$_d/.scour-secrets.yaml"
+      export SCOUR_SECRETS_CONFIG
+      break
+    fi
+    _up=$(dirname "$_d")
+    [ "$_up" = "$_d" ] && break
+    _d=$_up
+  done
+fi"#,
+        min_version = HOOK_MIN_VERSION,
+    )
+}
+
+/// The scan step shared by the scan hooks: run a dry-run scan, from the
+/// current directory, over the NUL-delimited list in `$_tmp/files` and set
+/// `EXIT`.
+///
+/// `xargs` rewrites a child's exit status (2 becomes 1 on BSD, 123 on GNU),
+/// so "secrets found" cannot be read from its status. A wrapper shell
+/// records it as the marker file `$_tmp/found` instead; any other non-zero
+/// status is a failure. The flags stay outside the wrapper's script, so
+/// their shell quoting is unchanged. `--` ends the options, so a file named
+/// like a flag (`--help`) is scanned as a file, and every path is passed as
+/// `./path` (see [`DOT_SLASH_PATHS`]).
+fn scan_invocation(flags: &str, indent: &str) -> String {
+    [
+        format!("{DOT_SLASH_PATHS} || exit 1"),
+        "# shellcheck disable=SC2016,SC2086".to_string(),
+        "SCOUR_SECRETS_FOUND=\"$_tmp/found\" xargs -0 sh -c \\".to_string(),
+        "  '\"$@\"; rc=$?; if [ \"$rc\" -eq 2 ]; then : > \"$SCOUR_SECRETS_FOUND\"; exit 0; fi; exit \"$rc\"' \\"
+            .to_string(),
+        format!(
+            "  scour-hook scour-secrets --dry-run --fail-on-match {flags} -- < \"$_tmp/paths\""
+        ),
+        "EXIT=$?".to_string(),
+    ]
+    .iter()
+    .map(|l| format!("{indent}{l}"))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+/// Copy the NUL-delimited repo-relative list in `$_tmp/files` to
+/// `$_tmp/paths` with each path prefixed `./`, so a file named `-` is read
+/// as that file and not as standard input. Only run on a non-empty list:
+/// `xargs` with no input would still print one `./`.
+const DOT_SLASH_PATHS: &str = r#"xargs -0 printf './%s\0' < "$_tmp/files" > "$_tmp/paths""#;
+
+/// Write the blobs `$_tmp/files` names, from the index git uses (or the one
+/// `GIT_INDEX_FILE` names), into a fresh `$_tmp/tree`. Symlinks are written
+/// as plain files holding their target, so the scan never follows them out
+/// of the tree. `fail` is the shell statement run when that fails.
+fn checkout_to_tree(indent: &str, fail: &str) -> String {
+    [
+        "rm -rf \"$_tmp/tree\" && mkdir \"$_tmp/tree\" &&".to_string(),
+        "  git -c core.symlinks=false checkout-index -z --stdin --prefix=\"$_tmp/tree/\" < \"$_tmp/files\" ||"
+            .to_string(),
+        format!("  {{ {fail}; }}"),
+    ]
+    .iter()
+    .map(|l| format!("{indent}{l}"))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+/// Build the complete POSIX sh hook script for pre-commit scan mode.
+///
+/// It scans the staged content, not the working tree: the blobs about to
+/// be committed are written to a temp tree first.
+pub(crate) fn hook_script_pre_commit_scan(flags: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+{marker}
+# requires scour-secrets >= {min_version}
+# Scans the staged content of added, copied, modified, renamed and
+# type-changed files for secrets before each commit.
+# Skip for one commit:  SCOUR_SECRETS_SKIP=1 git commit ...
+# Uninstall:            scour-secrets install-hook --remove
+
+[ "${{SCOUR_SECRETS_SKIP:-0}}" = "1" ] && exit 0
+git diff --cached --quiet --no-renames --diff-filter=ACMRT 2>/dev/null && exit 0
+
+{preamble}
+
+git diff --cached --name-only -z --no-renames --diff-filter=ACMRT > "$_tmp/files" ||
+  {{ printf 'scour-secrets: could not list staged files — commit blocked\n' >&2; exit 1; }}
+[ -s "$_tmp/files" ] || exit 0
+{checkout}
+cd "$_tmp/tree" || exit 1
+
+{run_scan}
+
+if [ -e "$_tmp/found" ]; then
   printf '\nscour-secrets: secrets detected in staged files — commit blocked.\n' >&2
   printf '  Sanitize the file(s), then re-stage and commit.\n' >&2
   printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git commit ...\n' >&2
   exit 1
 fi
-[ "$EXIT" -ne 0 ] && printf 'scour-secrets: unexpected exit code %d\n' "$EXIT" >&2
+if [ "$EXIT" -ne 0 ]; then
+  printf 'scour-secrets: scan failed (exit %d) — commit blocked.\n' "$EXIT" >&2
+  printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git commit ...\n' >&2
+  exit 1
+fi
 exit 0
 "#,
         marker = HOOK_MARKER,
         min_version = HOOK_MIN_VERSION,
-        flags = flags,
+        preamble = hook_preamble(),
+        checkout = checkout_to_tree(
+            "",
+            "printf 'scour-secrets: could not read the staged files — commit blocked\\n' >&2; exit 1"
+        ),
+        run_scan = scan_invocation(flags, ""),
     )
 }
 
@@ -189,30 +295,26 @@ fn hook_script_pre_commit_sanitize(flags: &str) -> String {
 {marker}
 # requires scour-secrets >= {min_version}
 # Sanitizes staged files in place before each commit, then re-stages them.
-# WARNING: the committed content will differ from what you typed.
+# WARNING: the committed content will differ from what you typed, and the
+# whole working-tree file is re-staged, including changes you had not staged.
 # Skip for one commit:  SCOUR_SECRETS_SKIP=1 git commit ...
 # Uninstall:            scour-secrets install-hook --remove
 
 [ "${{SCOUR_SECRETS_SKIP:-0}}" = "1" ] && exit 0
+git diff --cached --quiet --no-renames --diff-filter=ACMRT 2>/dev/null && exit 0
 
-STAGED=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null)
-[ -z "$STAGED" ] && exit 0
+{preamble}
 
-if ! command -v scour-secrets >/dev/null 2>&1; then
-  printf 'scour-secrets: not found in PATH — hook skipped\n' >&2
-  exit 0
-fi
+cd "$_root" || exit 1
+git diff --cached --name-only -z --no-renames --diff-filter=ACMRT > "$_tmp/files" ||
+  {{ printf 'scour-secrets: could not list staged files — commit blocked\n' >&2; exit 1; }}
+[ -s "$_tmp/files" ] || exit 0
 
-_ver=$(scour-secrets --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-_req="{min_version}"
-if [ -n "$_ver" ] && [ "$(printf '%s\n' "$_req" "$_ver" | sort -V | head -1)" != "$_req" ]; then
-  printf 'scour-secrets: hook requires >= %s but found %s — update with: cargo install scour-secrets\n' "$_req" "$_ver" >&2
-  exit 1
-fi
-
+# Rewrite each staged file with its sanitized version, then re-stage it.
+# Symlinks are left as they are.
+{dot_slash} || exit 1
 # shellcheck disable=SC2086
-printf '%s\n' "$STAGED" | tr '\n' '\0' | xargs -0 \
-  scour-secrets --output . {flags}
+xargs -0 scour-secrets --in-place {flags} -- < "$_tmp/paths"
 
 EXIT=$?
 if [ "$EXIT" -ne 0 ]; then
@@ -220,74 +322,86 @@ if [ "$EXIT" -ne 0 ]; then
   exit 1
 fi
 
-printf '%s\n' "$STAGED" | tr '\n' '\0' | xargs -0 git add
+xargs -0 git add -- < "$_tmp/files" || exit 1
 exit 0
 "#,
         marker = HOOK_MARKER,
         min_version = HOOK_MIN_VERSION,
+        preamble = hook_preamble(),
+        dot_slash = DOT_SLASH_PATHS,
         flags = flags,
     )
 }
 
 /// Build the complete POSIX sh hook script for pre-push scan mode.
+///
+/// It scans every commit about to be pushed, as committed: for each one,
+/// the files it adds or changes (for a merge, the files that differ from
+/// every parent) are written from that commit to a temp tree and scanned.
+/// A secret added in one commit and removed in a later one is still caught.
 fn hook_script_pre_push_scan(flags: &str) -> String {
     format!(
         r#"#!/bin/sh
 {marker}
 # requires scour-secrets >= {min_version}
-# Scans files changed in commits about to be pushed for secrets.
+# Scans every commit about to be pushed for secrets.
 # Skip for one push:  SCOUR_SECRETS_SKIP=1 git push ...
 # Uninstall:          scour-secrets install-hook --hook pre-push --remove
 
 [ "${{SCOUR_SECRETS_SKIP:-0}}" = "1" ] && exit 0
 
-if ! command -v scour-secrets >/dev/null 2>&1; then
-  printf 'scour-secrets: not found in PATH — hook skipped\n' >&2
-  exit 0
-fi
+{preamble}
 
-_ver=$(scour-secrets --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
-_req="{min_version}"
-if [ -n "$_ver" ] && [ "$(printf '%s\n' "$_req" "$_ver" | sort -V | head -1)" != "$_req" ]; then
-  printf 'scour-secrets: hook requires >= %s but found %s — update with: cargo install scour-secrets\n' "$_req" "$_ver" >&2
-  exit 1
-fi
-
+_zero=0000000000000000000000000000000000000000
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
   # Skip branch deletions.
-  [ "$local_sha" = "0000000000000000000000000000000000000000" ] && continue
+  [ "$local_sha" = "$_zero" ] && continue
 
-  if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
-    FILES=$(git diff-tree --no-commit-id -r --name-only "$local_sha" 2>/dev/null)
+  # Commits the remote does not have yet. When the remote's tip is unknown
+  # here (new branch, or not fetched), every commit no remote ref has.
+  if [ "$remote_sha" != "$_zero" ] && git cat-file -e "$remote_sha^{{commit}}" 2>/dev/null; then
+    git rev-list "$local_sha" --not "$remote_sha" > "$_tmp/commits"
   else
-    FILES=$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null)
-  fi
+    git rev-list "$local_sha" --not --remotes > "$_tmp/commits"
+  fi || {{ printf 'scour-secrets: could not list the commits to push — push blocked\n' >&2; exit 1; }}
 
-  [ -z "$FILES" ] && continue
+  while IFS= read -r c; do
+    git diff-tree -r --root --cc --no-commit-id --name-only -z --no-renames \
+      --diff-filter=ACMRT "$c" > "$_tmp/files" ||
+      {{ printf 'scour-secrets: could not read commit %s — push blocked\n' "$c" >&2; exit 1; }}
+    [ -s "$_tmp/files" ] || continue
 
-  # Build a NUL-delimited list of files that exist on disk.
-  EXISTING=$(printf '%s\n' "$FILES" | while IFS= read -r f; do
-    [ -f "$f" ] && printf '%s\0' "$f"
-  done)
-  [ -z "$EXISTING" ] && continue
+    GIT_INDEX_FILE="$_tmp/index" git read-tree "$c" ||
+      {{ printf 'scour-secrets: could not read commit %s — push blocked\n' "$c" >&2; exit 1; }}
+{checkout}
+    cd "$_tmp/tree" || exit 1
 
-  # shellcheck disable=SC2086
-  printf '%s' "$EXISTING" | xargs -0 \
-    scour-secrets --dry-run --fail-on-match {flags}
+{run_scan}
 
-  EXIT=$?
-  if [ "$EXIT" -eq 2 ]; then
-    printf '\nscour-secrets: secrets detected — push blocked.\n' >&2
-    printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git push ...\n' >&2
-    exit 1
-  fi
-  [ "$EXIT" -ne 0 ] && printf 'scour-secrets: unexpected exit code %d\n' "$EXIT" >&2
+    cd "$_root" || exit 1
+    if [ -e "$_tmp/found" ]; then
+      printf '\nscour-secrets: secrets detected in commit %s — push blocked.\n' "$c" >&2
+      printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git push ...\n' >&2
+      exit 1
+    fi
+    if [ "$EXIT" -ne 0 ]; then
+      printf 'scour-secrets: scan failed (exit %d) — push blocked.\n' "$EXIT" >&2
+      printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git push ...\n' >&2
+      exit 1
+    fi
+  done < "$_tmp/commits"
 done
 exit 0
 "#,
         marker = HOOK_MARKER,
         min_version = HOOK_MIN_VERSION,
-        flags = flags,
+        preamble = hook_preamble(),
+        checkout = checkout_to_tree(
+            "    ",
+            "printf 'scour-secrets: could not read commit %s — push blocked\\n' \"$c\" >&2; exit 1"
+        )
+        .replace("  git -c", "  GIT_INDEX_FILE=\"$_tmp/index\" git -c"),
+        run_scan = scan_invocation(flags, "    "),
     )
 }
 
@@ -470,8 +584,8 @@ pub(crate) fn run_install_hook(args: &InstallHookArgs) -> Result<(), (String, i3
     println!("Installed {hook_name} hook → {}", hook_path.display());
     println!("  Mode:     {mode_label}");
     println!("  Patterns: {}", global_default_secrets_path().display());
-    if let Some(ref app) = args.app {
-        println!("  Apps:     {app}");
+    if !args.app.is_empty() {
+        println!("  Apps:     {}", args.app.join(","));
     }
     if let Some(ref s) = args.secrets_file {
         println!("  Secrets:  {}", s.display());
@@ -543,7 +657,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: None,
             dry_run: false,
         }
@@ -558,10 +672,30 @@ mod tests {
     #[test]
     fn build_hook_flags_with_app() {
         let args = InstallHookArgs {
-            app: Some("gitlab".into()),
+            app: vec!["gitlab".into()],
             ..base_args()
         };
         assert_eq!(build_hook_flags(&args), "--app 'gitlab'");
+    }
+
+    #[test]
+    fn install_hook_app_accepts_commas_and_repeats() {
+        use crate::cli_args::{Cli, SubCommand};
+        use clap::Parser;
+        let cli = Cli::try_parse_from([
+            "scour-secrets",
+            "install-hook",
+            "--app",
+            "gitlab,nginx",
+            "--app",
+            "kubernetes",
+        ])
+        .unwrap();
+        let Some(SubCommand::InstallHook(args)) = cli.command else {
+            panic!("expected install-hook");
+        };
+        assert_eq!(args.app, ["gitlab", "nginx", "kubernetes"]);
+        assert_eq!(build_hook_flags(&args), "--app 'gitlab,nginx,kubernetes'");
     }
 
     #[test]
@@ -585,13 +719,13 @@ mod tests {
     #[test]
     fn build_hook_flags_app_and_secrets_file() {
         let args = InstallHookArgs {
-            app: Some("kubernetes".into()),
+            app: vec!["kubernetes".into()],
             secrets_file: Some(PathBuf::from("secrets.yaml")),
             ..base_args()
         };
         assert_eq!(
             build_hook_flags(&args),
-            "--app 'kubernetes' -s 'secrets.yaml'"
+            "--app 'kubernetes' -s \"$_root\"/'secrets.yaml'"
         );
     }
 

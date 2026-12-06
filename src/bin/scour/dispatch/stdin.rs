@@ -9,10 +9,9 @@ impl FileProcessor<'_> {
         let structured_ext = if cli.force_text {
             None
         } else {
-            cli.format.as_deref().and_then(format_to_ext)
+            cli.format.and_then(InputFormat::ext)
         };
 
-        let mut had_matches = false;
         let fp = self;
 
         if let Some(ext) = structured_ext {
@@ -33,78 +32,44 @@ impl FileProcessor<'_> {
                 return fp.process_stdin_streaming(reader, output_path);
             }
 
-            let store_len_before = fp.store.len();
-            let store_snapshot = fp.store.snapshot();
             let label = format!("Processing structured stdin ({ext})");
             return with_progress_scope(fp.progress, &label, move |_| {
-                // Prefer span-based edit mode; fall back to the literal pass,
+                // Prefer span-based edit mode; fall back to the processor output,
                 // then to the plain scanner.
                 let structured_base =
-                    structured_base_bytes(&input_bytes, &format!("stdin.{ext}"), &fp, cli.strict)?;
+                    structured_base_bytes(&input_bytes, &format!("stdin.{ext}"), &fp)?;
 
-                // The structured edit count is ignored here: the stdin path
-                // already derives `structured_reps` from store growth below.
-                if let Some((base, _field_edits)) = structured_base {
-                    {
-                        let per_content_scanner =
-                            build_format_preserving_scanner(fp.scanner, fp.store, store_snapshot)
-                                .map_err(|e| format!("failed to build content scanner: {e}"))?;
-                        let (mut output_bytes, scan_stats) =
-                            scanner_fallback(&per_content_scanner, &base)?;
-                        let (ent_out, ent_lc) =
-                            entropy_scan_bytes(&output_bytes, fp.entropy_configs, fp.store);
-                        output_bytes = ent_out;
-                        let ent_total: u64 = ent_lc.values().sum();
-                        let method = format!("structured+scan:{ext}");
-                        let structured_reps =
-                            fp.store.len().saturating_sub(store_len_before) as u64;
-                        let total_replacements =
-                            structured_reps + scan_stats.replacements_applied + ent_total;
-                        if total_replacements > 0 {
-                            had_matches = true;
-                        }
-                        if let Some(rb) = fp.report_builder {
-                            let mut pattern_counts = scan_stats.pattern_counts.clone();
-                            for (label, count) in &ent_lc {
-                                *pattern_counts.entry(label.clone()).or_insert(0) += count;
-                            }
-                            let mut stats = ScanStats::default();
-                            stats.matches_found = total_replacements;
-                            stats.replacements_applied = total_replacements;
-                            stats.bytes_processed = input_bytes.len() as u64;
-                            stats.bytes_output = output_bytes.len() as u64;
-                            stats.pattern_counts = pattern_counts;
-                            rb.record_file(FileReport::from_scan_stats(
-                                "<stdin>".to_string(),
-                                &stats,
-                                method,
-                            ));
-                        }
-                        maybe_extract_context(&output_bytes, "<stdin>", cli, fp.report_builder);
-                        if !cli.dry_run {
-                            write_or_collect(
-                                &output_bytes,
-                                "<stdin>",
-                                output_path,
-                                fp.llm_collector,
-                            )?;
-                        }
-                        return Ok(had_matches);
+                // Same rule as files: the scanner's counts plus the in-place
+                // field edits, then entropy.
+                let (output_bytes, mut stats, method) = match structured_base {
+                    Some(scour_secrets::pipeline::StructuredOutput {
+                        bytes: base,
+                        field_edits,
+                        mapped,
+                    }) => {
+                        let per_content_scanner = build_format_preserving_scanner(&fp, &mapped)
+                            .map_err(|e| format!("failed to build content scanner: {e}"))?;
+                        let (out, mut stats) = scanner_fallback(&per_content_scanner, &base)?;
+                        scour_secrets::pipeline::record_field_edits(&mut stats, field_edits);
+                        (out, stats, format!("structured+scan:{ext}"))
                     }
-                }
-
-                let (mut output_bytes, mut stats) = scanner_fallback(fp.scanner, &input_bytes)?;
-                output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp);
-                had_matches = finalize_buffered_scan(
+                    None => {
+                        let (out, stats) = scanner_fallback(fp.scanner, &input_bytes)?;
+                        (out, stats, "scanner".to_string())
+                    }
+                };
+                let output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp)?;
+                stats.bytes_processed = input_bytes.len() as u64;
+                stats.bytes_output = output_bytes.len() as u64;
+                finalize_buffered_scan(
                     &output_bytes,
                     &stats,
                     "<stdin>",
-                    "scanner",
+                    &method,
                     output_path,
                     cli,
                     fp,
-                )?;
-                Ok(had_matches)
+                )
             });
         }
 
@@ -145,7 +110,8 @@ impl FileProcessor<'_> {
                         make_scan_callback(progress.clone(), label),
                         cli.max_match_locations,
                     )?;
-                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store);
+                    let (_ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store)
+                        .map_err(|e| format!("entropy pass failed: {e}"))?;
                     merge_entropy_counts(&mut s, ent_lc);
                     if let Some(acc) = fp.entropy_histogram_acc {
                         accumulate_entropy_histogram(acc, &buf, fp.entropy_configs);
@@ -197,7 +163,8 @@ impl FileProcessor<'_> {
                     }
                     if entropy_active {
                         let (ent_out, ent_lc) =
-                            entropy_scan_bytes(&buf, fp.entropy_configs, fp.store);
+                            entropy_scan_bytes(&buf, fp.entropy_configs, fp.store)
+                                .map_err(|e| format!("entropy pass failed: {e}"))?;
                         buf = ent_out;
                         merge_entropy_counts(&mut stats, ent_lc);
                     }
@@ -260,7 +227,8 @@ impl FileProcessor<'_> {
                     cli.max_match_locations,
                 )?;
                 if entropy_active {
-                    let (ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store);
+                    let (ent_out, ent_lc) = entropy_scan_bytes(&buf, fp.entropy_configs, fp.store)
+                        .map_err(|e| format!("entropy pass failed: {e}"))?;
                     buf = ent_out;
                     merge_entropy_counts(&mut stats, ent_lc);
                 }

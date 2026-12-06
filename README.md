@@ -4,7 +4,7 @@
 [![crates.io](https://img.shields.io/crates/v/scour-secrets)](https://crates.io/crates/scour-secrets)
 [![docs.rs](https://img.shields.io/docsrs/scour-secrets)](https://docs.rs/scour-secrets)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![MSRV](https://img.shields.io/badge/rust-1.86%2B-blue.svg)]()
+[![MSRV](https://img.shields.io/badge/rust-1.89%2B-blue.svg)]()
 
 Scrub sensitive data from logs and configs before sharing them — with support teams, vendors, or AI tools.
 
@@ -20,17 +20,16 @@ Works as a **CLI**, a **Rust library**, and an **MCP server** — so AI assistan
 
 Install the MCP server and your AI assistant can sanitize files directly — secrets stay inside the audited Rust process and never enter the context window.
 
-**Step 1 — Install the binaries**
+**Step 1 — Install the binary**
 
-Download `scour-secrets` and `scour-secrets-mcp` for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page and place them on your `$PATH` (e.g. `/usr/local/bin/`). No Deno or Node required — the runtime is embedded.
+Download `scour-secrets` for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page and place it on your `$PATH` (e.g. `/usr/local/bin/`), or run `cargo install scour-secrets`. The MCP server is built in: it is the `scour-secrets mcp` subcommand.
 
 **Step 2 — Register with your AI tool**
 
 **Claude Code:**
 
 ```bash
-claude mcp add scour-secrets /usr/local/bin/scour-secrets-mcp \
-  -e SCOUR_SECRETS_BIN=/usr/local/bin/scour-secrets
+claude mcp add scour-secrets -- /usr/local/bin/scour-secrets mcp
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`):
@@ -39,8 +38,8 @@ claude mcp add scour-secrets /usr/local/bin/scour-secrets-mcp \
 {
   "mcpServers": {
     "scour-secrets": {
-      "command": "/usr/local/bin/scour-secrets-mcp",
-      "env": { "SCOUR_SECRETS_BIN": "/usr/local/bin/scour-secrets" }
+      "command": "/usr/local/bin/scour-secrets",
+      "args": ["mcp"]
     }
   }
 }
@@ -75,8 +74,6 @@ cargo build --release
 cargo add scour-secrets
 ```
 
-**MCP binary:** Download `scour-secrets-mcp` for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page — no Deno or Node required, the runtime is embedded.
-
 ---
 
 ## Quick Start
@@ -87,7 +84,7 @@ cargo add scour-secrets
 
 ### No setup — scan immediately
 
-When you run `scour-secrets` with no secrets file or app bundle, the built-in patterns activate automatically. They cover the most common secrets: API keys (AWS, GCP, GitHub, Stripe, Slack, OpenAI, Anthropic, HuggingFace, and more), JWTs, emails, IPv4/IPv6, UUIDs, MAC addresses, PEM headers, credential URLs, and password/secret key=value pairs.
+When you run `scour-secrets` with no secrets file or app bundle, the built-in patterns activate automatically. They cover the most common secrets: API keys (AWS, GCP, GitHub, Stripe, Slack, OpenAI, Anthropic, HuggingFace, and more), JWTs, emails, IPv4/IPv6, UUIDs, MAC addresses, whole private-key blocks (PEM, PGP, OpenSSH, PuTTY), credential URLs, and password/secret key=value pairs — plus 218 provider rules imported from [gitleaks](https://github.com/gitleaks/gitleaks) (MIT; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
 ```bash
 scour-secrets server.log
@@ -268,7 +265,7 @@ For a whole team, commit the flags to the project's `.scour-secrets.yaml` so nob
 # .scour-secrets.yaml (committed to the repo)
 profile: sanitize.profile.yaml            # committed field rules
 secrets_file: patterns.yaml               # committed detection rules — never modified
-handoff_file: .scour-secrets.local.yaml   # gitignored per-user overlay for discoveries
+discovered_file: .scour-secrets.local.yaml   # gitignored per-user overlay for discoveries
 deterministic: true
 seed_salt_file: .seed-salt                # committed; password is shared out-of-band
 ```
@@ -403,6 +400,10 @@ See [SECURITY.md](SECURITY.md) for the full threat model and mitigations.
 | [Supported Categories](docs/categories.md) | All 18 built-in replacement categories with strategies and examples, plus custom categories. |
 | [Pluggable Strategies](docs/strategies.md) | The `Strategy` trait, 6 built-in strategies, and guide to writing custom strategies. |
 | [Library API Reference](docs/api-reference.md) | Module-by-module public API tables. |
+| [LLM Prompt Generation](docs/llm.md) | `--llm` templates, endpoint streaming, and prompt assembly from sanitized output. |
+| [Log Context Extraction](docs/log-context.md) | `--extract-context`: keyword-windowed log snippets from sanitized files. |
+| [Value Stripping](docs/strip-values.md) | `--strip-values`: keep keys, drop values from key-value configs. |
+| [Benchmarks](docs/benchmarks.md) | Criterion benchmark setup and measured throughput. |
 | [Detection Quality](docs/detection-quality.md) | CI-gated corpus scorecard: per-pattern positives, hard negatives, chunk-boundary checks. |
 | [Defensive Limits & Streaming](docs/defensive-limits.md) | Streaming chunking model, archive processing flow, and all defensive size/depth/count limits. |
 | [Architecture](ARCHITECTURE.md) | Internal architecture, data flow, module map, concurrency model, and streaming design. |
@@ -416,7 +417,7 @@ See [SECURITY.md](SECURITY.md) for the full threat model and mitigations.
 ## Limitations
 
 - **No restore.** Replacements are one-way by design. No undo, decrypt-output, or reverse-mapping capability.
-- **Structured-to-scanner handoff.** When `--profile` is active, discovered values are appended to your secrets file as `kind: literal` entries so the scanner can find them in other files and future runs. The file is written 0600 and re-encrypted when it was encrypted; it holds originals only (no mapping to replacements). Use `--handoff-file` to redirect the write to a local overlay instead — keeping a shared, committed secrets file immutable — or `--no-structured-handoff` to suppress it entirely.
+- **Discovered-value write-back.** When `--profile` is active, discovered values are appended to your secrets file as `kind: literal` entries so the scanner can find them in other files and future runs. The file is written 0600 and re-encrypted when it was encrypted; it holds originals only (no mapping to replacements). Use `--discovered-file` to redirect the write to a local overlay instead — keeping a shared, committed secrets file immutable — or `--no-write-back` to suppress it entirely.
 - **Structured processor size limit.** Files over 256 MiB (or `--max-structured-size`) fall back to the streaming scanner, which replaces raw bytes without document awareness. In practice this only affects large serialized data dumps, not real config files.
 - **Deterministic mode caveats.** Identical output requires the same secrets file and the same seed. Changing either produces completely different replacements.
 - **Zeroization scope.** Covers secrets, HMAC keys, and mapping-store keys. Incidental copies the Rust compiler creates during optimization passes are not covered — an inherent limitation of safe Rust zeroization.
@@ -435,7 +436,7 @@ Do not open a public issue for security-sensitive findings. Report privately via
 
 This project follows [Semantic Versioning](https://semver.org/). As of 0.8.0, the public library API and CLI interface are considered stable. Breaking changes will be avoided but may occur in minor releases until 1.0.0.
 
-The MSRV is **1.86** (stable toolchain), declared under `rust-version` in `Cargo.toml` and enforced in CI. **MSRV policy:** raising the MSRV is treated as a **minor** version bump (noted in the changelog), not a breaking change, and it is only raised when a dependency or a required language feature makes it necessary.
+The MSRV is **1.89** (stable toolchain), declared under `rust-version` in `Cargo.toml` and enforced in CI. **MSRV policy:** raising the MSRV is treated as a **minor** version bump (noted in the changelog), not a breaking change, and it is only raised when a dependency or a required language feature makes it necessary.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 

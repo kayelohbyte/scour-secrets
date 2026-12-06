@@ -71,6 +71,8 @@ mod guided;
 mod hooks;
 mod input;
 mod llm_client;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod progress;
 mod run_header;
 mod sanitize;
@@ -117,19 +119,29 @@ fn run() -> Result<(), (String, i32)> {
 
     let cli = Cli::parse_from(std::iter::once(OsString::from("scour-secrets")).chain(cleaned_args));
 
-    input::init_logging(cli.effective_log_format(), cli.effective_log_level());
+    // Sanitize runs (default mode and `scan`) start logging themselves, once
+    // the settings layers are merged; every other command starts it here.
+    if !matches!(cli.command, None | Some(SubCommand::Scan(_))) {
+        input::init_logging(
+            cli.effective_log_format(),
+            cli.log_level,
+            cli_args::LogLevel::default(),
+        );
+    }
 
     match &cli.command {
         Some(SubCommand::Encrypt(args)) => return crypto::run_encrypt(args),
         Some(SubCommand::Decrypt(args)) => return crypto::run_decrypt(args),
         Some(SubCommand::Apps(args)) => return apps::run_apps(args),
         Some(SubCommand::Template(args)) => return commands::run_template(args),
-        Some(SubCommand::AllowTest(args)) => return commands::run_allow_test(args),
+        Some(SubCommand::TestAllow(args)) => return commands::run_test_allow(args),
         Some(SubCommand::InstallHook(args)) => return hooks::run_install_hook(args),
         Some(SubCommand::InitHook(args)) => return config::run_init(args),
         Some(SubCommand::ShowConfig) => return config::run_show_config(),
         Some(SubCommand::Scan(args)) => return commands::run_scan(args),
         Some(SubCommand::TestPattern(args)) => return commands::run_test_pattern(args),
+        #[cfg(feature = "mcp")]
+        Some(SubCommand::Mcp(args)) => return mcp::run_mcp(args),
         None => {}
     }
 
@@ -160,14 +172,14 @@ pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli_args::{Cli, HookMode, HookType, InstallHookArgs};
+    use crate::cli_args::{Cli, HookMode, HookType, InstallHookArgs, SubCommand};
     use crate::hooks::{
         build_hook_flags, build_hook_script, hook_script_pre_commit_scan, remove_hook, sh_quote,
         HOOK_MARKER,
     };
     use crate::input::{
-        cli_writes_to_stdout, file_inputs, format_to_ext, has_stdin_input, plan_input_targets,
-        validate_args, InputTarget,
+        cli_writes_to_stdout, file_inputs, has_stdin_input, plan_input_targets, validate_args,
+        InputTarget,
     };
     use crate::progress::{ProgressContext, ProgressMode, ProgressPolicy};
     use crate::scanner_builder::build_default_patterns;
@@ -271,7 +283,7 @@ mod tests {
         assert_eq!(cli.output.unwrap(), PathBuf::from("out.txt"));
         assert!(cli.dry_run);
         assert!(cli.deterministic);
-        assert_eq!(cli.format.unwrap(), "json");
+        assert_eq!(cli.format, Some(crate::cli_args::InputFormat::Json));
     }
 
     #[test]
@@ -288,25 +300,133 @@ mod tests {
     }
 
     #[test]
-    fn cli_no_progress_maps_to_off() {
-        let cli = Cli::try_parse_from(["scour-secrets", "input.txt", "--no-progress"]).unwrap();
-        assert!(cli.no_progress);
-        assert_eq!(cli.effective_progress_mode(), ProgressMode::Off);
+    fn cli_rejects_removed_no_progress_flag() {
+        // `--no-progress` was removed; `--progress off` replaces it.
+        for argv in [
+            &["scour-secrets", "input.txt", "--no-progress"][..],
+            &["scour-secrets", "scan", "input.txt", "--no-progress"][..],
+        ] {
+            let err = Cli::try_parse_from(argv).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
     }
 
     #[test]
-    fn cli_explicit_progress_takes_precedence_over_no_progress() {
+    fn renamed_flags_drop_their_old_spelling() {
+        use clap::error::ErrorKind;
+        let rejected: [(&[&str], ErrorKind); 5] = [
+            (
+                &["test-pattern", "-P", "x", "v"],
+                ErrorKind::UnknownArgument,
+            ),
+            (&["template", "--overwrite"], ErrorKind::UnknownArgument),
+            (
+                &["in.txt", "--no-structured-handoff"],
+                ErrorKind::UnknownArgument,
+            ),
+            (
+                &["in.txt", "--handoff-file", "o.yaml"],
+                ErrorKind::UnknownArgument,
+            ),
+            (&["in.txt", "--quick", "x"], ErrorKind::UnknownArgument),
+        ];
+        for (args, kind) in rejected {
+            let argv = std::iter::once("scour-secrets").chain(args.iter().copied());
+            let err = Cli::try_parse_from(argv).unwrap_err();
+            assert_eq!(err.kind(), kind, "{args:?}");
+        }
+        // `allow-test` is no longer a subcommand, so it parses as an input
+        // path (and the run then fails with "input path not found").
+        let cli = Cli::try_parse_from(["scour-secrets", "allow-test", "--allow", "x"]).unwrap();
+        assert!(cli.command.is_none());
+        assert_eq!(cli.input, [PathBuf::from("allow-test")]);
+
+        let accepted: [&[&str]; 6] = [
+            &["test-pattern", "-e", "x", "v"],
+            &["template", "-f"],
+            &["test-allow", "--allow", "x"],
+            &["in.txt", "--no-write-back"],
+            &["in.txt", "--discovered-file", "o.yaml"],
+            &["in.txt", "--extra-pattern", "x"],
+        ];
+        for args in accepted {
+            let argv = std::iter::once("scour-secrets").chain(args.iter().copied());
+            Cli::try_parse_from(argv).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        }
+    }
+
+    #[test]
+    fn encrypt_and_decrypt_accept_password_short_forms() {
+        for cmd in ["encrypt", "decrypt"] {
+            let cli = Cli::try_parse_from(["scour-secrets", cmd, "in", "out", "-p"]).unwrap();
+            let (password, password_file) = match cli.command {
+                Some(SubCommand::Encrypt(a)) => (a.password, a.password_file),
+                Some(SubCommand::Decrypt(a)) => (a.password, a.password_file),
+                other => panic!("unexpected {other:?}"),
+            };
+            assert!(password && password_file.is_none(), "{cmd} -p");
+
+            let cli = Cli::try_parse_from(["scour-secrets", cmd, "in", "out", "-P", "pw"]).unwrap();
+            let password_file = match cli.command {
+                Some(SubCommand::Encrypt(a)) => a.password_file,
+                Some(SubCommand::Decrypt(a)) => a.password_file,
+                other => panic!("unexpected {other:?}"),
+            };
+            assert_eq!(password_file, Some(PathBuf::from("pw")), "{cmd} -P");
+        }
+    }
+
+    #[test]
+    fn default_mode_help_groups_flags_under_headings() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        let headings = [
+            "Input and output:",
+            "Secrets and keys:",
+            "Detection:",
+            "Reports:",
+            "Context extraction:",
+            "LLM:",
+            "Logging:",
+            "Performance:",
+        ];
+        let mut last = 0;
+        for h in headings {
+            let at = help
+                .lines()
+                .scan(0, |pos, l| {
+                    let here = *pos;
+                    *pos += l.len() + 1;
+                    Some((here, l))
+                })
+                .find(|(_, l)| *l == h)
+                .map(|(p, _)| p)
+                .unwrap_or_else(|| panic!("missing heading {h}"));
+            assert!(at > last, "{h} out of order");
+            last = at;
+        }
+    }
+
+    #[test]
+    fn scan_accepts_default_mode_detection_flags() {
+        use crate::cli_args::InputFormat;
         let cli = Cli::try_parse_from([
             "scour-secrets",
+            "scan",
+            "--quiet",
+            "-f",
+            "json",
+            "--no-baseline",
+            "--include-binary",
+            "--force-text",
             "input.txt",
-            "--no-progress",
-            "--progress",
-            "on",
         ])
         .unwrap();
-        assert!(cli.no_progress);
-        assert_eq!(cli.progress, Some(ProgressMode::On));
-        assert_eq!(cli.effective_progress_mode(), ProgressMode::On);
+        let Some(SubCommand::Scan(args)) = cli.command else {
+            panic!("expected scan");
+        };
+        assert!(args.quiet && args.no_baseline && args.include_binary && args.force_text);
+        assert_eq!(args.format, Some(InputFormat::Json));
     }
 
     #[test]
@@ -511,7 +631,7 @@ mod tests {
         assert_eq!(cli.chunk_size, 4096);
         assert_eq!(cli.threads, Some(4));
         assert_eq!(cli.max_mappings, 500);
-        assert_eq!(cli.format.unwrap(), "yaml");
+        assert_eq!(cli.format, Some(crate::cli_args::InputFormat::Yaml));
         assert_eq!(cli.output.unwrap(), PathBuf::from("output.log"));
     }
 
@@ -541,14 +661,14 @@ mod tests {
     }
 
     #[test]
-    fn format_to_ext_mapping() {
-        assert_eq!(format_to_ext("json"), Some("json"));
-        assert_eq!(format_to_ext("yaml"), Some("yaml"));
-        assert_eq!(format_to_ext("xml"), Some("xml"));
-        assert_eq!(format_to_ext("csv"), Some("csv"));
-        assert_eq!(format_to_ext("key-value"), Some("conf"));
-        assert_eq!(format_to_ext("text"), None);
-        assert_eq!(format_to_ext("unknown"), None);
+    fn input_format_ext_mapping() {
+        use crate::cli_args::InputFormat;
+        assert_eq!(InputFormat::Json.ext(), Some("json"));
+        assert_eq!(InputFormat::Yaml.ext(), Some("yaml"));
+        assert_eq!(InputFormat::Xml.ext(), Some("xml"));
+        assert_eq!(InputFormat::Csv.ext(), Some("csv"));
+        assert_eq!(InputFormat::KeyValue.ext(), Some("conf"));
+        assert_eq!(InputFormat::Text.ext(), None);
     }
 
     #[test]
@@ -646,19 +766,54 @@ mod tests {
     }
 
     #[test]
-    fn validate_args_rejects_invalid_format() {
-        let mut cli = real_file_cli();
-        cli.format = Some("notaformat".into());
-        let err = validate_args(&cli).unwrap_err();
-        assert!(err.contains("invalid --format"), "got: {err}");
+    fn validate_args_rejects_app_path_traversal() {
+        // Regression: `--app ../../../tmp/x` used to pass validation whenever
+        // the traversed path existed as a directory, loading attacker rules
+        // and pointing the discovered-overlay write-back outside the apps dir.
+        for bad in ["../evil", "..", "a/b", "a\\b", "/tmp/x", ".hidden"] {
+            let mut cli = real_file_cli();
+            cli.app = vec![bad.to_string()];
+            let err = validate_args(&cli).unwrap_err();
+            assert!(
+                err.contains("app name"),
+                "'{bad}' must be rejected by name validation, got: {err}"
+            );
+        }
     }
 
     #[test]
-    fn validate_args_rejects_invalid_log_format() {
-        let mut cli = real_file_cli();
-        cli.log_format = Some("xml".into());
-        let err = validate_args(&cli).unwrap_err();
-        assert!(err.contains("invalid --log-format"), "got: {err}");
+    fn cli_rejects_unknown_typed_values() {
+        use crate::cli_args::{InputFormat, LogFormat, LogLevel};
+        for (flag, bad) in [
+            ("--format", "notaformat"),
+            ("--log-format", "xml"),
+            ("--log-level", "verbose"),
+        ] {
+            let err = Cli::try_parse_from(["scour-secrets", flag, bad, "f.txt"]).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue, "{flag}");
+            let scan = Cli::try_parse_from(["scour-secrets", "scan", flag, bad, "f.txt"]);
+            if flag != "--format" {
+                assert_eq!(
+                    scan.unwrap_err().kind(),
+                    clap::error::ErrorKind::InvalidValue,
+                    "scan {flag}"
+                );
+            }
+        }
+        let cli = Cli::try_parse_from([
+            "scour-secrets",
+            "-f",
+            "yml",
+            "--log-format",
+            "json",
+            "--log-level",
+            "debug",
+            "f.txt",
+        ])
+        .unwrap();
+        assert_eq!(cli.format, Some(InputFormat::Yaml));
+        assert_eq!(cli.log_format, Some(LogFormat::Json));
+        assert_eq!(cli.log_level, Some(LogLevel::Debug));
     }
 
     #[test]
@@ -813,7 +968,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: None,
             dry_run: false,
         };
@@ -834,20 +989,20 @@ mod tests {
     }
 
     #[test]
-    fn hook_script_pre_commit_sanitize_uses_output_dot() {
+    fn hook_script_pre_commit_sanitize_rewrites_in_place() {
         let args = InstallHookArgs {
             hook: HookType::PreCommit,
             mode: HookMode::Sanitize,
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: None,
             dry_run: false,
         };
         let script = build_hook_script(&args);
         assert!(
-            script.contains("--output ."),
+            script.contains("--in-place") && !script.contains("--output"),
             "sanitize mode must write output in place"
         );
         assert!(
@@ -868,7 +1023,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: Some("gitlab".into()),
+            app: vec!["gitlab".into()],
             secrets_file: None,
             dry_run: false,
         };
@@ -891,14 +1046,14 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: Some(PathBuf::from("my secrets/file.yaml")),
             dry_run: false,
         };
         let flags = build_hook_flags(&args);
         assert!(
-            flags.contains("-s 'my secrets/file.yaml'"),
-            "space in path must be single-quoted: got {flags}"
+            flags.contains("-s \"$_root\"/'my secrets/file.yaml'"),
+            "a relative path resolves from the repo root, single-quoted: got {flags}"
         );
     }
 

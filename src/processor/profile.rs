@@ -205,6 +205,41 @@ pub struct FieldRule {
     /// Ignored when `sub_processor` is `None`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub_fields: Vec<FieldRule>,
+
+    /// When `true`, a match on this rule leaves the value untouched and
+    /// stops rule/field-signal evaluation for the field. Place skip rules
+    /// before broad globs to carve out fields that must stay readable
+    /// (`extra.correlation_id` before `extra.*`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip: bool,
+
+    /// Only match when a sibling field in the same JSON object satisfies
+    /// the predicate. Lets a rule fire conditionally on context — GitLab's
+    /// `params` entries are `{"key": …, "value": …}` pairs where `value`
+    /// is identifying only for certain `key`s. Evaluated by the JSON tree
+    /// and span walkers; processors without sibling context (key-value,
+    /// columns) never match such a rule, and evaluation falls through to
+    /// later rules in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_sibling: Option<Box<SiblingPredicate>>,
+
+    /// Treat the value as a GitLab route/clone path and replace only its
+    /// identity segments (group/project/user names), keeping route keywords
+    /// and query keys readable. Values containing `://` fall back to the
+    /// rule's normal whole-value category replacement. See
+    /// `processor::path_entities`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub path_entities: bool,
+}
+
+/// Sibling-field predicate for [`FieldRule::when_sibling`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiblingPredicate {
+    /// Sibling field name (a raw member name in the same object, not a
+    /// dot path).
+    pub key: String,
+    /// Values that satisfy the predicate (exact string match, any of).
+    pub equals: Vec<String>,
 }
 
 impl FieldRule {
@@ -218,13 +253,41 @@ impl FieldRule {
             min_length: None,
             sub_processor: None,
             sub_fields: Vec::new(),
+            skip: false,
+            when_sibling: None,
+            path_entities: false,
         }
+    }
+
+    /// Enable GitLab path-entity extraction for this rule.
+    #[must_use]
+    pub fn with_path_entities(mut self) -> Self {
+        self.path_entities = true;
+        self
     }
 
     /// Set the minimum value length required for replacement.
     #[must_use]
     pub fn with_min_length(mut self, min: usize) -> Self {
         self.min_length = Some(min);
+        self
+    }
+
+    /// Mark this rule as a skip rule (matched fields are left untouched).
+    #[must_use]
+    pub fn with_skip(mut self) -> Self {
+        self.skip = true;
+        self
+    }
+
+    /// Restrict this rule to objects whose sibling `key` equals one of
+    /// `equals`.
+    #[must_use]
+    pub fn with_when_sibling(mut self, key: impl Into<String>, equals: Vec<String>) -> Self {
+        self.when_sibling = Some(Box::new(SiblingPredicate {
+            key: key.into(),
+            equals,
+        }));
         self
     }
 
@@ -396,6 +459,20 @@ impl FileTypeProfile {
     /// assert!(!profile.matches_filename("events.json"));
     /// ```
     pub fn matches_filename(&self, filename: &str) -> bool {
+        if self.matches_filename_exact(filename) {
+            return true;
+        }
+        // Rotated variants carry the same content as the live file: logrotate
+        // numeric (`app.log.1`) and dateext (`app.log-20260626`) forms are
+        // matched against the unrotated name. (`.gz` rotations are already
+        // unwrapped to their inner name by the archive layer.)
+        match Self::strip_rotation_suffix_inner(filename) {
+            Some(stripped) => self.matches_filename_exact(stripped),
+            None => false,
+        }
+    }
+
+    fn matches_filename_exact(&self, filename: &str) -> bool {
         // 1. Extension must match.
         if self.extensions.is_empty() {
             return false;
@@ -439,11 +516,100 @@ impl FileTypeProfile {
         self
     }
 
+    /// Strip one log-rotation suffix: numeric (`app.log.1` → `app.log`) or
+    /// logrotate dateext (`app.log-20260626` → `app.log`). Returns `None`
+    /// when the name carries no rotation suffix.
+    fn strip_rotation_suffix_inner(filename: &str) -> Option<&str> {
+        if let Some((stem, suffix)) = filename.rsplit_once('.') {
+            if !suffix.is_empty() && suffix.len() <= 3 && suffix.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Some(stem);
+            }
+        }
+        if let Some((stem, suffix)) = filename.rsplit_once('-') {
+            if suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_digit()) {
+                return Some(stem);
+            }
+        }
+        None
+    }
+
     /// Add a glob pattern to the `exclude` list.
     #[must_use]
     pub fn with_exclude(mut self, pat: impl Into<String>) -> Self {
         self.exclude.push(pat.into());
         self
+    }
+
+    /// The profiles that parse JSON, YAML, TOML and env content that no
+    /// configured profile claims, carrying `signals` as their field-name
+    /// signals.
+    ///
+    /// Parsing such content lets the key-name check run on it and makes a
+    /// parse failure visible to strict mode. They also replace whole the
+    /// fields the scanner's key-value patterns (`password=…`, `api_key=…`)
+    /// key on, which those patterns, stopping at a space or quote, may only
+    /// partly cover:
+    ///
+    /// - keys ending in `password`, `passwd` or `pwd`, values of 6 bytes or
+    ///   more, category `custom:password`;
+    /// - keys ending in `api_key`, `client_secret`, `secret_access_key` and
+    ///   the other credential names, values of 16 bytes or more, category
+    ///   `auth_token`.
+    ///
+    /// Key matching is case-insensitive. Use these as the pipeline's
+    /// fallback profiles (see `ContentPipeline::fallback_profiles`), never as
+    /// configured profiles: values they find belong to their own content
+    /// only.
+    #[must_use]
+    pub fn builtin_fallbacks(signals: &[FieldNameSignal]) -> Vec<Self> {
+        const PASSWORD_KEYS: &[&str] = &["password", "passwd", "pwd"];
+        const CREDENTIAL_KEYS: &[&str] = &[
+            "api_key",
+            "api_secret",
+            "access_token",
+            "client_secret",
+            "private_key",
+            "secret_key",
+            "secret_access_key",
+            "access_key",
+            "accesskey",
+            "secretkey",
+            "account_key",
+            "accountkey",
+            "auth_key",
+            "signing_key",
+            "jwt_secret",
+            "jwt_key",
+        ];
+        let rule = |key: &str, category: Category, min: usize| {
+            FieldRule::new(format!("*{key}"))
+                .with_category(category)
+                .with_min_length(min)
+        };
+        let fields: Vec<FieldRule> = PASSWORD_KEYS
+            .iter()
+            .map(|k| rule(k, Category::Custom("password".into()), 6))
+            .chain(
+                CREDENTIAL_KEYS
+                    .iter()
+                    .map(|k| rule(k, Category::AuthToken, 16)),
+            )
+            .collect();
+        let profile = |processor: &str, extensions: &[&str]| {
+            let mut p = Self::new(processor, fields.clone());
+            p.extensions = extensions.iter().map(|e| (*e).to_string()).collect();
+            p.field_name_signals = signals.to_vec();
+            p
+        };
+        vec![
+            profile("json", &[".json"]),
+            profile("yaml", &[".yaml", ".yml"]),
+            profile("toml", &[".toml"]),
+            profile("env", &[".env"]),
+            // `.env.local`, `.env.production`: no extension to match on.
+            profile("env", &[""]).with_include(".env.*"),
+        ]
     }
 }
 
@@ -551,6 +717,46 @@ mod tests {
             assert_eq!(got, *expected, "deserializing {s}");
             let serialized = serde_json::to_string(&got).unwrap();
             assert_eq!(serialized, json, "serializing {s}");
+        }
+    }
+
+    // ---- builtin_fallbacks ----
+
+    #[test]
+    fn builtin_fallbacks_claim_json_yaml_toml_and_env_names() {
+        let profiles = FileTypeProfile::builtin_fallbacks(&[]);
+        let processor_for = |name: &str| {
+            profiles
+                .iter()
+                .find(|p| p.matches_filename(name))
+                .map(|p| p.processor.as_str())
+        };
+        assert_eq!(processor_for("a/config.json"), Some("json"));
+        assert_eq!(processor_for("values.yaml"), Some("yaml"));
+        assert_eq!(processor_for("ci.yml"), Some("yaml"));
+        assert_eq!(processor_for("Cargo.toml"), Some("toml"));
+        assert_eq!(processor_for("stdin.env"), Some("env"));
+        assert_eq!(processor_for("app/.env"), Some("env"));
+        assert_eq!(processor_for("app/.env.production"), Some("env"));
+        for other in ["app.log", "x.env.bak", ".envrc", "data.xml", "a.ini"] {
+            assert_eq!(processor_for(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn builtin_fallbacks_carry_the_signals_and_key_value_rules() {
+        let signal = FieldNameSignal::new("token", Category::AuthToken, None, 3.5).unwrap();
+        let profiles = FileTypeProfile::builtin_fallbacks(std::slice::from_ref(&signal));
+        for p in &profiles {
+            assert_eq!(p.field_name_signals.len(), 1);
+            let rule = |pat: &str| p.fields.iter().find(|r| r.pattern == pat).unwrap();
+            assert_eq!(rule("*password").min_length, Some(6));
+            assert_eq!(
+                rule("*password").category,
+                Some(Category::Custom("password".into()))
+            );
+            assert_eq!(rule("*secret_access_key").min_length, Some(16));
+            assert_eq!(rule("*api_key").category, Some(Category::AuthToken));
         }
     }
 }

@@ -5,8 +5,10 @@
 #   - kubeSOS tarballs (cloud-native chart): helm values dumps
 #     (all_values*.yaml, user_supplied_values*.yaml, helm_manifest.yaml),
 #     kubectl describe output, and <app>_<container>.log pod logs
-# GitLabSOS bundles also carry nginx logs and etc/fstab — combine with the
-# nginx and fstab apps (--app gitlab --app nginx --app fstab) for full coverage.
+# GitLabSOS bundles also carry etc/fstab (combine with --app fstab for mount
+# credentials/server rules) and nginx access/error logs. The nginx app covers
+# nginx *config* shapes only — access-log field coverage is on the roadmap;
+# until then those logs get the default scanner pass (IPs, emails, tokens).
 
 # --- Omnibus gitlab.rb (Ruby key = 'value' DSL) ---
 # Sensitive key substrings are a superset of
@@ -18,7 +20,9 @@
 # the scrubber dropped it; Sentry DSNs embed an auth key).
 - processor: key-value
   extensions: [".rb"]
-  include: ["gitlab.rb", "*/gitlab.rb"]
+  # gitlabsos copies every /etc/gitlab/*.rb (sites keep split includes and
+  # roles.rb alongside gitlab.rb — same DSL, same secrets).
+  include: ["gitlab.rb", "*/gitlab.rb", "**/etc/gitlab/*.rb"]
   options:
     delimiter: "="
     secondary_delimiter: "=>,:"
@@ -123,7 +127,9 @@
     - "all_values.yaml"
     - "all_values_rev_*.yaml"
   fields:
-    # Generic credential fields (catches inlined passwords/tokens anywhere)
+    # Generic credential fields (catches inlined passwords/tokens in user
+    # override files; in the chart's own values these are usually maps, not
+    # scalars — the scalar leaves are the .secret/.key refs below)
     - pattern: "*.password"
       category: custom:password
       label: gitlab_helm_password
@@ -136,43 +142,96 @@
       category: auth_token
       label: gitlab_helm_auth_token
 
-    # GitLab-specific global paths
-    - pattern: "global.smtp.password"
-      category: custom:password
-      label: gitlab_helm_smtp_password
-    - pattern: "global.psql.password"
-      category: custom:password
-      label: gitlab_helm_psql_password
-    - pattern: "global.redis.auth.secret"
+    # K8s secret-reference leaves. The chart's universal credential convention
+    # is `X: {secret: <name>, key: <field>}` — for nearly every credential the
+    # actual values leaves are `….secret` / `….key` / `….secretName`, naming
+    # the customer's Secret object. These close ~60 paths (psql, smtp, redis,
+    # gitaly, praefect, shell, pages, kas, registry, omniauth, incomingEmail,
+    # serviceDesk, ldap, object storage, TLS) in three rules.
+    - pattern: "*.secret"
       category: auth_token
-      label: gitlab_helm_redis_auth_secret
-    - pattern: "global.gitaly.authToken"
+      label: gitlab_helm_secret_ref
+      min_length: 4
+    - pattern: "*.key"
       category: auth_token
-      label: gitlab_helm_gitaly_auth_token
-    - pattern: "global.initialRootPassword"
-      category: custom:password
-      label: gitlab_helm_initial_root_password
-    # MinIO (used as object storage in GitLab Helm deployments)
-    - pattern: "minio.accessKey"
+      label: gitlab_helm_key_ref
+      min_length: 4
+    - pattern: "*.secretName"
       category: auth_token
-      label: gitlab_helm_minio_access_key
-    - pattern: "minio.secretKey"
+      label: gitlab_helm_secret_name
+      min_length: 4
+
+    # Sentry DSNs embed an auth key before the @ — leaf spellings in the
+    # chart: dsn, clientside_dsn, sentryDSN, dsnString.
+    - pattern: "*dsn*"
+      category: url
+      label: gitlab_helm_dsn
+    - pattern: "*DSN*"
+      category: url
+      label: gitlab_helm_dsn_uc
+
+    # Inline plaintext credentials with non-generic leaf names.
+    - pattern: "*.integrationKey"
       category: auth_token
-      label: gitlab_helm_minio_secret_key
-    # KAS and Pages secrets
-    - pattern: "gitlab.kas.*.secret"
+      label: gitlab_helm_duo_integration_key
+    - pattern: "*.maxmindLicenseKey"
       category: auth_token
-      label: gitlab_helm_kas_secret
-    - pattern: "gitlab.gitlab-pages.*.secret"
+      label: gitlab_helm_maxmind_license_key
+    # Omniauth provider entries without a secret: ref are inlined whole into
+    # the rendered config — app_id/app_secret (and camelCase twins) are the
+    # OAuth client credentials.
+    - pattern: "*.app_id"
       category: auth_token
-      label: gitlab_helm_pages_secret
-    # Registry storage credentials (S3/GCS/Azure backends)
-    - pattern: "registry.storage.*.accesskey"
+      label: gitlab_helm_omniauth_app_id
+    - pattern: "*.appId"
       category: auth_token
-      label: gitlab_helm_registry_access_key
-    - pattern: "registry.storage.*.secretkey"
+      label: gitlab_helm_omniauth_app_id_cc
+    - pattern: "*.app_secret"
       category: auth_token
-      label: gitlab_helm_registry_secret_key
+      label: gitlab_helm_omniauth_app_secret
+    - pattern: "*.appSecret"
+      category: auth_token
+      label: gitlab_helm_omniauth_app_secret_cc
+    - pattern: "*.bind_dn"
+      category: auth_token
+      label: gitlab_helm_ldap_bind_dn
+    - pattern: "*.user_name"
+      category: name
+      label: gitlab_helm_smtp_user_name
+      min_length: 4
+    - pattern: "*.username"
+      category: name
+      label: gitlab_helm_username
+      min_length: 4
+    # MinIO notifier DSNs carry full credentials inline.
+    - pattern: "*.connectionString"
+      category: auth_token
+      label: gitlab_helm_connection_string
+    - pattern: "*.dsnString"
+      category: auth_token
+      label: gitlab_helm_dsn_string
+    # Gitaly backup Go CDK URL — object-store credentials ride the query string.
+    - pattern: "*.goCloudUrl"
+      category: url
+      label: gitlab_helm_go_cloud_url
+    # Registry webhook notification headers (Authorization: Bearer …).
+    - pattern: "*.headers.*"
+      category: auth_token
+      label: gitlab_helm_notification_header
+      min_length: 8
+    # User-supplied env vars rendered as literal container values — the most
+    # common place customers inline tokens.
+    - pattern: "extraEnv.*"
+      category: auth_token
+      label: gitlab_helm_extra_env
+      min_length: 8
+    - pattern: "*.extraEnv.*"
+      category: auth_token
+      label: gitlab_helm_extra_env_nested
+      min_length: 8
+    - pattern: "global.clickhouse.*.url"
+      category: url
+      label: gitlab_helm_clickhouse_url
 
 # --- Rendered chart manifests (helm get manifest > helm_manifest.yaml, kubeSOS) ---
 # Multi-document YAML; can embed Secret objects and literal container env values.
@@ -214,21 +273,37 @@
 # container (kubectl logs <app>_<container>.log naming).
 # skip_invalid: log streams interleave plain-text lines with NDJSON; those
 # lines fall through to the scanner pass instead of failing the file.
-- processor: jsonl
+# processor: log (not jsonl): kubeSOS -p/-T runs prefix every line with the
+# pod name / CRI timestamp; the log processor brace-matches the embedded JSON
+# and preserves the prefix, while jsonl would skip the whole line.
+- processor: log
   extensions: [".log"]
   include:
     - "production_json.log"
     - "webservice_webservice*.log"
-  options:
-    skip_invalid: "true"
+    - "*_webservice*.log"
   fields:
     # Request params array ({"key": ..., "value": ...}) — values carry
     # user-submitted data (project paths, tokens, emails). The "key" member is
-    # a metadata label and is deliberately not matched.
+    # a metadata label and is deliberately not matched. min_length: 8 keeps
+    # common short CI/API vocabulary ("main", "head", "push", "tags", "blob")
+    # out of the discovered-literal store — at length 4 those words would be
+    # seeded as bundle-wide literals and rewrite themselves everywhere.
+    # When the sibling "key" marks the value as an identifier, scrub it
+    # regardless of the generic min_length below — short slugs ("gitlab-org",
+    # "main") are identifying in that position. Name category propagates
+    # word-bounded, limiting collateral rewrites of common words.
+    - pattern: "params.value"
+      category: name
+      label: rails_log_params_entity
+      min_length: 2
+      when_sibling:
+        key: "key"
+        equals: ["namespace_id", "project_id", "group_id", "username", "user_id"]
     - pattern: "params.value"
       category: auth_token
       label: rails_log_params_value
-      min_length: 4
+      min_length: 8
     - pattern: "username"
       category: name
       label: rails_log_username
@@ -241,9 +316,13 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: rails_log_meta_remote_ip
-    - pattern: "meta.caller_id"
-      category: name
-      label: rails_log_meta_caller_id
+    # meta.caller_id is a controller/worker identifier (e.g.
+    # "Projects::IssuesController#index", "PostReceive") — endpoint
+    # identification, not user data. Kept unredacted: it's high-value triage
+    # signal (which endpoint is slow/erroring) with no privacy cost.
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: rails_log_meta_client_id
     - pattern: "meta.project"
       category: name
       label: rails_log_meta_project
@@ -253,6 +332,42 @@
     - pattern: "meta.root_namespace"
       category: name
       label: rails_log_meta_root_namespace
+    # kubeSOS multiplexes every Rails log stream onto the webservice pod's
+    # stdout, so this stanza also carries the union of the sibling stanzas'
+    # fields (exceptions extra.*, graphql variables.*, integrations url,
+    # audit author/target/ip). Inert for a plain production_json.log.
+    # correlation_id is the cross-log join key support engineers grep for —
+    # keep it readable (it is random, not user data).
+    - pattern: "extra.correlation_id"
+      skip: true
+      label: rails_log_skip_correlation_id
+    - pattern: "extra.*"
+      category: auth_token
+      label: rails_log_extra
+      min_length: 8
+    - pattern: "variables.*"
+      category: auth_token
+      label: rails_log_variables
+      min_length: 8
+    - pattern: "url"
+      category: url
+      label: rails_log_url
+    - pattern: "author_name"
+      category: name
+      label: rails_log_author_name
+    - pattern: "entity_path"
+      category: name
+      label: rails_log_entity_path
+    - pattern: "target_details"
+      category: name
+      label: rails_log_target_details
+    - pattern: "ip_address"
+      category: ipv4
+      label: rails_log_ip_address
+    - pattern: "details.custom_message"
+      category: auth_token
+      label: rails_log_details_custom_message
+      min_length: 8
 
 # --- GitLab Rails API JSON log (api_json.log) ---
 # Same NDJSON shape as production_json.log, with the same params array.
@@ -264,9 +379,16 @@
     skip_invalid: "true"
   fields:
     - pattern: "params.value"
+      category: name
+      label: api_log_params_entity
+      min_length: 2
+      when_sibling:
+        key: "key"
+        equals: ["namespace_id", "project_id", "group_id", "username", "user_id"]
+    - pattern: "params.value"
       category: auth_token
       label: api_log_params_value
-      min_length: 4
+      min_length: 8
     - pattern: "username"
       category: name
       label: api_log_username
@@ -279,6 +401,9 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: api_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: api_log_meta_client_id
     - pattern: "meta.project"
       category: name
       label: api_log_meta_project
@@ -288,6 +413,41 @@
     - pattern: "meta.root_namespace"
       category: name
       label: api_log_meta_root_namespace
+
+# --- GitLab Rails auth JSON log (auth_json.log) ---
+# Authentication events (Devise, LDAP, OAuth, PAT, Rack::Attack throttling).
+# Same ApplicationContext meta.* shape as the other Rails NDJSON logs.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "auth_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "username"
+      category: name
+      label: auth_log_username
+    - pattern: "remote_ip"
+      category: ipv4
+      label: auth_log_remote_ip
+    - pattern: "meta.user"
+      category: name
+      label: auth_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: auth_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: auth_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: auth_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: auth_log_meta_namespace
+    - pattern: "meta.root_namespace"
+      category: name
+      label: auth_log_meta_root_namespace
 
 # --- GitLab Rails application JSON log (application_json.log) ---
 - processor: jsonl
@@ -306,6 +466,9 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: app_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: app_log_meta_client_id
     - pattern: "meta.project"
       category: name
       label: app_log_meta_project
@@ -315,6 +478,139 @@
     - pattern: "meta.root_namespace"
       category: name
       label: app_log_meta_root_namespace
+
+# --- GitLab Rails exceptions JSON log (exceptions_json.log) ---
+# "extra" is the exception's custom-context hash (Sentry-style extra: {...})
+# and routinely carries the same params/user data an unhandled request would
+# have logged elsewhere — treat it like params.value. min_length: 8 for the
+# same short-vocabulary-collision reason as params.value.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "exceptions_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "extra.correlation_id"
+      skip: true
+      label: exceptions_log_skip_correlation_id
+    - pattern: "extra.*"
+      category: auth_token
+      label: exceptions_log_extra
+      min_length: 8
+    - pattern: "meta.user"
+      category: name
+      label: exceptions_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: exceptions_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: exceptions_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: exceptions_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: exceptions_log_meta_namespace
+    - pattern: "meta.root_namespace"
+      category: name
+      label: exceptions_log_meta_root_namespace
+
+# --- GitLab Rails integrations JSON log (integrations_json.log) ---
+# "url" is the integration/webhook target — third-party webhook URLs
+# routinely embed an auth token in the path or query string.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "integrations_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "url"
+      category: url
+      label: integrations_log_url
+    - pattern: "meta.user"
+      category: name
+      label: integrations_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: integrations_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: integrations_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: integrations_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: integrations_log_meta_namespace
+
+# --- GitLab GraphQL JSON log (graphql_json.log) ---
+# "variables" carries the raw GraphQL request variables — arbitrary
+# user-submitted data, same rationale/min_length as params.value.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "graphql_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "variables.*"
+      category: auth_token
+      label: graphql_log_variables
+      min_length: 8
+    - pattern: "meta.user"
+      category: name
+      label: graphql_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: graphql_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: graphql_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: graphql_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: graphql_log_meta_namespace
+
+# --- GitLab audit JSON log (audit_json.log) ---
+# Audit events record who did what to what — author/target identity and the
+# changed field's old/new values live directly in "details".
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "audit_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "author_name"
+      category: name
+      label: audit_log_author_name
+    - pattern: "entity_path"
+      category: name
+      label: audit_log_entity_path
+    - pattern: "target_details"
+      category: name
+      label: audit_log_target_details
+    - pattern: "ip_address"
+      category: ipv4
+      label: audit_log_ip_address
+    - pattern: "details.author_name"
+      category: name
+      label: audit_log_details_author_name
+    - pattern: "details.target_details"
+      category: name
+      label: audit_log_details_target_details
+    - pattern: "details.ip_address"
+      category: ipv4
+      label: audit_log_details_ip_address
+    - pattern: "details.custom_message"
+      category: auth_token
+      label: audit_log_details_custom_message
+      min_length: 8
 
 # --- Product usage data log (product_usage_data.log) ---
 # The payload field is an opaque Snowplow event blob whose base64-encoded
@@ -339,14 +635,14 @@
 # GitLabSOS stores this log as the extensionless runit file
 # var/log/gitlab/sidekiq/current ('""' passes any name; the include list
 # gates). kubeSOS stores it as sidekiq_<container>.log.
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "sidekiq.log"
     - "sidekiq_*.log"
+    - "*_sidekiq*.log"
     - "**/sidekiq/current"
-  options:
-    skip_invalid: "true"
+    - "**/sidekiq/@*"
   fields:
     - pattern: "args"
       category: auth_token
@@ -361,20 +657,22 @@
     - pattern: "meta.remote_ip"
       category: ipv4
       label: sidekiq_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: sidekiq_log_meta_client_id
 
 # --- GitLab Workhorse log ---
 # GitLabSOS: var/log/gitlab/gitlab-workhorse/current (extensionless runit).
 # kubeSOS: webservice_workhorse.log (workhorse runs as a container in the
 # webservice pod).
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "gitlab-workhorse.log"
     - "workhorse.log"
-    - "*_workhorse*.log"
+    - "*workhorse*.log"
     - "**/gitlab-workhorse/current"
-  options:
-    skip_invalid: "true"
+    - "**/gitlab-workhorse/@*"
   fields:
     - pattern: "remote_addr"
       category: ipv4
@@ -382,9 +680,13 @@
     - pattern: "host"
       category: hostname
       label: workhorse_log_host
+    # path_entities: replace only the group/project/user segments of the
+    # route ("/grp/proj/-/mrs/7" keeps "/-/mrs/7") and query values; full
+    # URLs (scheme present) fall back to whole-value url replacement.
     - pattern: "uri"
       category: url
       label: workhorse_log_uri
+      path_entities: true
       # keep "/" health-check probes as-is
       min_length: 2
 
@@ -392,14 +694,14 @@
 # grpc.request.glProjectPath contains the group/project path.
 # grpc.request.repoPath is a content-addressed hash path — not user data, skip.
 # GitLabSOS: var/log/gitlab/gitaly/current. kubeSOS: gitaly_gitaly.log.
-- processor: jsonl
+- processor: log
   extensions: [""]
   include:
     - "gitaly.log"
     - "gitaly_*.log"
+    - "*_gitaly*.log"
     - "**/gitaly/current"
-  options:
-    skip_invalid: "true"
+    - "**/gitaly/@*"
   fields:
     - pattern: "grpc.request.glProjectPath"
       category: name
@@ -408,17 +710,343 @@
       category: ipv4
       label: gitaly_log_peer_address
 
+# --- Praefect log ---
+# Praefect is Gitaly's routing/proxy layer for HA clusters — same gRPC
+# request-logging shape as Gitaly itself.
+# GitLabSOS: var/log/gitlab/praefect/current. kubeSOS: praefect_praefect.log.
+- processor: log
+  extensions: [""]
+  include:
+    - "praefect.log"
+    - "praefect_*.log"
+    - "*_praefect*.log"
+    - "**/praefect/current"
+    - "**/praefect/@*"
+  fields:
+    - pattern: "grpc.request.glProjectPath"
+      category: name
+      label: praefect_log_project_path
+    - pattern: "peer.address"
+      category: ipv4
+      label: praefect_log_peer_address
+
+# --- Container registry log ---
+# Distribution/logrus JSON shape (distinct from the Rails NDJSON logs above).
+# auth.user.name is the Docker/OCI client identity from a JWT presented to
+# the registry; http.request.uri can carry a pull-through-cache auth token.
+# GitLabSOS: var/log/gitlab/registry/current. kubeSOS: registry_registry.log.
+# Field names best-effort from the public distribution/distribution log
+# schema — verify against a live capture if precision here matters.
+- processor: log
+  extensions: [""]
+  include:
+    - "registry.log"
+    - "registry_*.log"
+    - "*_registry*.log"
+    - "**/registry/current"
+    - "**/registry/@*"
+  fields:
+    - pattern: "auth.user.name"
+      category: name
+      label: registry_log_auth_user
+    - pattern: "http.request.remoteaddr"
+      category: ipv4
+      label: registry_log_remote_addr
+    - pattern: "http.request.uri"
+      category: url
+      label: registry_log_request_uri
+      min_length: 2
+
+# --- GitLab Agent Server for Kubernetes (KAS) log ---
+# KAS is a standalone Go service (not Rails) — no ApplicationContext meta.*
+# fields; remote_addr is the connecting agent/kubectl client IP.
+# GitLabSOS: var/log/gitlab/gitlab-kas/current. kubeSOS: kas_kas.log.
+# Field names best-effort — verify against a live capture if precision here
+# matters.
+- processor: log
+  extensions: [""]
+  include:
+    - "gitlab-kas.log"
+    - "kas_*.log"
+    - "*_kas*.log"
+    - "**/gitlab-kas/current"
+    - "**/gitlab-kas/@*"
+  fields:
+    - pattern: "remote_addr"
+      category: ipv4
+      label: kas_log_remote_addr
+
+# --- GitLab Geo log (geo.log) ---
+# Geo secondary-site sync events — same Rails NDJSON/ApplicationContext
+# shape as the other *_json.log files.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "geo.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "meta.user"
+      category: name
+      label: geo_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: geo_log_meta_remote_ip
+    - pattern: "meta.project"
+      category: name
+      label: geo_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: geo_log_meta_namespace
+
+# --- Additional Rails NDJSON logs sharing the ApplicationContext shape ---
+# update_mirror_service_json.log: remote mirror URLs embed user:token@ creds.
+# importer.log: source-project URLs with import tokens. kubernetes.log:
+# cluster API URLs + tokens. elasticsearch.log / zoekt.log: search backend
+# URLs. git_json.log: raw git command lines + repo paths. The "*url*" glob
+# catches url / import_url / http_url_to_repo across all of them.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "update_mirror_service_json.log"
+    - "importer.log"
+    - "kubernetes.log"
+    - "elasticsearch.log"
+    - "zoekt.log"
+    - "git_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*url*"
+      category: url
+      label: rails_misc_log_url
+    - pattern: "username"
+      category: name
+      label: rails_misc_log_username
+    - pattern: "meta.user"
+      category: name
+      label: rails_misc_log_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: rails_misc_log_meta_remote_ip
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: rails_misc_log_meta_client_id
+    - pattern: "meta.project"
+      category: name
+      label: rails_misc_log_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: rails_misc_log_meta_namespace
+    - pattern: "meta.root_namespace"
+      category: name
+      label: rails_misc_log_meta_root_namespace
+
+# --- LDAP sync log (ldap_json.log) ---
+# DNs and account identifiers; emails inside message text are caught by the
+# default email pattern.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "ldap_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*bind_dn*"
+      category: auth_token
+      label: ldap_log_bind_dn
+    - pattern: "*.dn"
+      category: name
+      label: ldap_log_dn
+    - pattern: "dn"
+      category: name
+      label: ldap_log_dn_top
+    - pattern: "uid"
+      category: name
+      label: ldap_log_uid
+    - pattern: "username"
+      category: name
+      label: ldap_log_username
+    - pattern: "meta.user"
+      category: name
+      label: ldap_log_meta_user
+
+# --- AI features log (llm.log) ---
+# Prompts and completions are arbitrary user content — highest-sensitivity
+# Rails log. min_length keeps enum-ish short values readable.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "llm.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*prompt*"
+      category: auth_token
+      label: llm_log_prompt
+      min_length: 8
+    - pattern: "*completion*"
+      category: auth_token
+      label: llm_log_completion
+      min_length: 8
+    - pattern: "meta.user"
+      category: name
+      label: llm_log_meta_user
+    - pattern: "meta.project"
+      category: name
+      label: llm_log_meta_project
+    - pattern: "meta.client_id"
+      category: auth_token
+      label: llm_log_meta_client_id
+
+# --- Database load balancing log (database_load_balancing.log) ---
+# Replica host names/IPs on host_online/host_offline events.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "database_load_balancing.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*host*"
+      category: hostname
+      label: db_lb_log_host
+      min_length: 2
+    - pattern: "meta.user"
+      category: name
+      label: db_lb_log_meta_user
+
+# --- Mailroom structured log (mail_room_json.log) ---
+# Service Desk / reply-by-email processing: mailbox accounts and message
+# recipients. GitLabSOS: gitlab-rails/mail_room_json.log and
+# mailroom/mail_room_json.log.
+- processor: jsonl
+  extensions: [".log"]
+  include:
+    - "mail_room_json.log"
+  options:
+    skip_invalid: "true"
+  fields:
+    - pattern: "*email*"
+      category: email
+      label: mailroom_log_email
+      min_length: 4
+    - pattern: "*mailbox*"
+      category: email
+      label: mailroom_log_mailbox
+      min_length: 4
+    - pattern: "host"
+      category: hostname
+      label: mailroom_log_host
+      min_length: 2
+
+# --- GitLab Pages log ---
+# Pages serves customer custom domains — "host"/"pages_domain" are the whole
+# point of the product and identify customers directly.
+# GitLabSOS: var/log/gitlab/gitlab-pages/current (svlogd-prefixed logrus
+# JSON). kubeSOS: gitlab-pages_gitlab-pages.log.
+- processor: log
+  extensions: [""]
+  include:
+    - "gitlab-pages.log"
+    - "*_gitlab-pages*.log"
+    - "**/gitlab-pages/current"
+    - "**/gitlab-pages/@*"
+  fields:
+    - pattern: "host"
+      category: hostname
+      label: pages_log_host
+      min_length: 2
+    - pattern: "pages_domain"
+      category: hostname
+      label: pages_log_pages_domain
+      min_length: 2
+    - pattern: "remote_addr"
+      category: ipv4
+      label: pages_log_remote_addr
+    - pattern: "path"
+      category: url
+      label: pages_log_path
+      min_length: 2
+
+# --- Mattermost log ---
+# Mattermost logs usernames, emails in audit lines, and client IPs.
+- processor: log
+  extensions: [""]
+  include:
+    - "mattermost.log"
+    - "*_mattermost*.log"
+    - "**/mattermost/current"
+    - "**/mattermost/@*"
+  fields:
+    - pattern: "*email*"
+      category: email
+      label: mattermost_log_email
+      min_length: 4
+    - pattern: "username"
+      category: name
+      label: mattermost_log_username
+    - pattern: "user_id"
+      category: name
+      label: mattermost_log_user_id
+      min_length: 4
+    - pattern: "ip_address"
+      category: ipv4
+      label: mattermost_log_ip_address
+    - pattern: "remote_addr"
+      category: ipv4
+      label: mattermost_log_remote_addr
+
+# --- Geo log cursor (runit sibling of geo.log) ---
+- processor: log
+  extensions: [""]
+  include:
+    - "geo-logcursor.log"
+    - "*_geo-logcursor*.log"
+    - "**/geo-logcursor/current"
+    - "**/geo-logcursor/@*"
+  fields:
+    - pattern: "meta.user"
+      category: name
+      label: geo_cursor_meta_user
+    - pattern: "meta.remote_ip"
+      category: ipv4
+      label: geo_cursor_meta_remote_ip
+    - pattern: "meta.project"
+      category: name
+      label: geo_cursor_meta_project
+    - pattern: "meta.namespace"
+      category: name
+      label: geo_cursor_meta_namespace
+
+# --- Puma runit log ---
+# svlogd-prefixed JSON status lines; stderr backtraces fall through to the
+# scanner pass. remote_addr/path only appear in request-error records.
+- processor: log
+  extensions: [""]
+  include:
+    - "**/puma/current"
+    - "**/puma/@*"
+  fields:
+    - pattern: "remote_addr"
+      category: ipv4
+      label: puma_log_remote_addr
+    - pattern: "path"
+      category: url
+      label: puma_log_path
+      path_entities: true
+      min_length: 2
+
 # --- GitLab Shell log (gitlab-shell.log / gitlab_shell.log) ---
 # originalCommand leaks group/project.git from git-upload-pack / git-receive-pack calls.
 # gitlab-shell_*.log is the kubeSOS pod-log name.
-- processor: jsonl
+- processor: log
   extensions: [".log"]
   include:
     - "gitlab-shell.log"
     - "gitlab_shell.log"
     - "gitlab-shell_*.log"
-  options:
-    skip_invalid: "true"
+    - "*_gitlab-shell*.log"
   fields:
     - pattern: "username"
       category: name
@@ -426,9 +1054,12 @@
     - pattern: "remote_addr"
       category: ipv4
       label: shell_log_remote_addr
+    # path_entities keeps the git verb readable and scrubs the repo path
+    # segments ("git-upload-pack '<token>/<token>.git'").
     - pattern: "original_command"
       category: name
       label: shell_log_original_command
+      path_entities: true
 
 # --- OS-level captures (GitLabSOS top-level files) ---
 # gitlabsos copies bare command outputs (hostname, uname, sysctl_a, ps,
@@ -451,6 +1082,79 @@
       category: hostname
       label: os_kernel_domainname
       min_length: 2
+
+# --- License info (gitlab:license:info rake output) ---
+# "Label: value" lines carrying licensee PII: name, company, and the email
+# associated with the license (verified leaking in real bundles — GitLab's
+# own scrubber excludes this file entirely).
+- processor: key-value
+  extensions: [""]
+  include: ["license_info", "*/license_info"]
+  options:
+    delimiter: ":"
+  fields:
+    - pattern: "*Email*"
+      category: email
+      label: license_info_email
+    - pattern: "*Company*"
+      category: name
+      label: license_info_company
+    - pattern: "Name"
+      category: name
+      label: license_info_name
+    - pattern: "Licensee"
+      category: name
+      label: license_info_licensee
+
+# --- sshd_config (gitlabsos flattens /etc/ssh/sshd_config to etc/sshd_config) ---
+# Access-control directives name real accounts/groups; ListenAddress pins
+# the host's IPs. Key file paths (HostKey, AuthorizedKeysFile) are kept —
+# they're layout, not identity.
+- processor: key-value
+  extensions: [""]
+  include: ["sshd_config", "*/sshd_config"]
+  options:
+    delimiter: " "
+    comment_prefix: "#"
+  fields:
+    - pattern: "AllowUsers"
+      category: name
+      label: sshd_allow_users
+    - pattern: "DenyUsers"
+      category: name
+      label: sshd_deny_users
+    - pattern: "AllowGroups"
+      category: name
+      label: sshd_allow_groups
+    - pattern: "DenyGroups"
+      category: name
+      label: sshd_deny_groups
+    - pattern: "ListenAddress"
+      category: ipv4
+      label: sshd_listen_address
+      min_length: 2
+
+# --- Search/Geo rake outputs (elastic_info, zoekt_info, gitlab_geo_status) ---
+# "Label: value" lines; URLs can embed user:pass@ and always pin internal
+# hosts, Name is the Geo site name.
+- processor: key-value
+  extensions: [""]
+  include:
+    - "elastic_info"
+    - "*/elastic_info"
+    - "zoekt_info"
+    - "*/zoekt_info"
+    - "gitlab_geo_status"
+    - "*/gitlab_geo_status"
+  options:
+    delimiter: ":"
+  fields:
+    - pattern: "*URL*"
+      category: url
+      label: rake_info_url
+    - pattern: "Name"
+      category: name
+      label: rake_info_name
 
 # --- Process listings (ps, top_cpu, top_res) ---
 # The USER column carries OS usernames; the discovered names propagate to
@@ -494,4 +1198,10 @@
     - pattern: "*_key*"
       category: auth_token
       label: kubectl_describe_key
+      min_length: 8
+    # Sentry DSNs embed an auth key (GITLAB_WORKHORSE_SENTRY_DSN is emitted
+    # as a literal env value in the webservice deployment).
+    - pattern: "*dsn*"
+      category: url
+      label: kubectl_describe_dsn
       min_length: 8

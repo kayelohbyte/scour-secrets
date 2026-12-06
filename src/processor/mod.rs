@@ -50,6 +50,7 @@ pub mod jsonl_proc;
 pub mod key_value;
 pub(crate) mod limits;
 pub mod log_line;
+pub(crate) mod path_entities;
 pub mod profile;
 pub mod registry;
 pub mod toml_proc;
@@ -241,7 +242,37 @@ pub(crate) fn edit_token(
     profile: &FileTypeProfile,
     store: &MappingStore,
 ) -> Result<Option<String>> {
-    if let Some(rule) = find_matching_rule(path, profile) {
+    edit_token_with_siblings(key, path, value, profile, store, None)
+}
+
+/// [`edit_token`] with sibling context for `when_sibling` rules — the span
+/// walkers call this at object end once every scalar member is known.
+pub(crate) fn edit_token_with_siblings(
+    key: &str,
+    path: &str,
+    value: &str,
+    profile: &FileTypeProfile,
+    store: &MappingStore,
+    siblings: Option<&std::collections::HashMap<String, String>>,
+) -> Result<Option<String>> {
+    if let Some(rule) = find_matching_rule_with_siblings(path, profile, siblings) {
+        if rule.skip {
+            return Ok(None);
+        }
+        // Path-entity rules replace only identity segments. A value with no
+        // recognised shape returns `None` and falls through to whole-value
+        // category replacement below (fail closed).
+        if rule.path_entities && !value.contains("://") {
+            if let Some(transformed) = path_entities::scrub_gitlab_path_entities(value, store)? {
+                if transformed == value {
+                    return Ok(None);
+                }
+                // The span edit is spliced between quotes in the source —
+                // escape the transformed body (paths can contain JSON-special
+                // bytes).
+                return Ok(Some(json_string_escape(&transformed)));
+            }
+        }
         if let Some(min) = rule.min_length {
             if value.len() < min {
                 return Ok(None);
@@ -307,6 +338,19 @@ fn register_escaped_aliases(
             store.register_alias(category, v, sanitized);
         }
     }
+
+    // Dashed/underscored IPv4 forms: Kubernetes/EC2 bake IPs into pod and
+    // node names (`ip-10-0-0-5.ec2.internal`, `10-0-0-5.default.pod.…`).
+    // Register those spellings as aliases of the discovered dotted IP so the
+    // phase-2 pass rewrites them consistently (the alias target keeps the
+    // same separator shape).
+    if matches!(category, Category::IpV4) && value.contains('.') {
+        for sep in ['-', '_'] {
+            let alias = value.replace('.', &sep.to_string());
+            let target = sanitized.replace('.', &sep.to_string());
+            store.register_alias(category, &alias, &target);
+        }
+    }
 }
 
 /// A byte-range edit on the original source: replace `content[start..end]` with
@@ -345,24 +389,54 @@ impl Replacement {
 }
 
 /// Apply non-overlapping byte-range `edits` to `content`, returning the edited
-/// bytes. Edits are applied in ascending start order; any edit that overlaps a
-/// previous one or falls outside `content` is skipped defensively (a correct
-/// processor never emits such edits).
-#[must_use]
-pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Vec<u8> {
+/// bytes. Edits are applied in ascending start order. A correct processor
+/// never emits an overlapping or out-of-range edit; if one appears anyway it
+/// is a processor bug, and skipping it would silently leave that match
+/// unredacted in the output — so this fails instead. Callers treat the error
+/// like any span-pass failure: strict mode fails the run, otherwise the file
+/// falls back to the literal pass + scanner (which still redacts).
+pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Result<Vec<u8>> {
     edits.sort_by_key(|e| e.start);
     let mut out = Vec::with_capacity(content.len());
     let mut pos = 0usize;
     for e in edits {
         if e.start < pos || e.end > content.len() || e.start > e.end {
-            continue;
+            // Offsets only — never the surrounding content or edit value.
+            return Err(SanitizeError::InvalidSpanEdits(format!(
+                "edit span {}..{} conflicts with previous edit end {pos} \
+                 (content length {})",
+                e.start,
+                e.end,
+                content.len()
+            )));
         }
         out.extend_from_slice(&content[pos..e.start]);
         out.extend_from_slice(e.value.as_bytes());
         pos = e.end;
     }
     out.extend_from_slice(&content[pos..]);
-    out
+    Ok(out)
+}
+
+thread_local! {
+    /// Field values replaced on this thread by [`replace_value`] and
+    /// [`replace_by_signal`]; read through [`count_field_replacements`].
+    static FIELD_REPLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_field_replacement() {
+    FIELD_REPLACEMENTS.with(|c| c.set(c.get() + 1));
+}
+
+/// Run `f` and return its result with the number of field values it
+/// replaced through [`replace_value`] / [`replace_by_signal`] on this thread.
+/// Nested calls each see only their own count.
+pub(crate) fn count_field_replacements<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let outer = FIELD_REPLACEMENTS.with(|c| c.replace(0));
+    let out = f();
+    let inner = FIELD_REPLACEMENTS.with(|c| c.replace(outer));
+    FIELD_REPLACEMENTS.with(|c| c.set(c.get() + inner));
+    (out, inner)
 }
 
 /// Replace a value through the mapping store using a field rule's category.
@@ -372,6 +446,21 @@ pub(crate) fn apply_edits(content: &[u8], mut edits: Vec<Replacement>) -> Vec<u8
 /// `*token*` from redacting obviously non-secret values such as `"false"`,
 /// `"0"`, or `"nil"`.
 pub(crate) fn replace_value(value: &str, rule: &FieldRule, store: &MappingStore) -> Result<String> {
+    if rule.skip {
+        return Ok(value.to_string());
+    }
+    // Path-entity rules replace only identity segments; full URLs (with a
+    // scheme) and paths with no recognised shape fall through to whole-value
+    // category replacement — the host, or the unrecognised path, is scrubbed
+    // whole rather than passed through (fail closed).
+    if rule.path_entities && !value.contains("://") {
+        if let Some(transformed) = path_entities::scrub_gitlab_path_entities(value, store)? {
+            if transformed != value {
+                note_field_replacement();
+            }
+            return Ok(transformed);
+        }
+    }
     if let Some(min) = rule.min_length {
         if value.len() < min {
             return Ok(value.to_string());
@@ -383,6 +472,9 @@ pub(crate) fn replace_value(value: &str, rule: &FieldRule, store: &MappingStore)
         .unwrap_or(Category::Custom("field".into()));
     let sanitized = store.get_or_insert(&category, value)?;
     register_escaped_aliases(store, &category, value, sanitized.as_str());
+    if sanitized != value {
+        note_field_replacement();
+    }
     Ok(sanitized.to_string())
 }
 
@@ -477,6 +569,25 @@ pub(crate) fn build_path(prefix: &str, key: &str) -> String {
 /// | `"*['smtp_password']"` | `"gitlab_rails['smtp_password']"` (bracket notation) |
 #[must_use]
 pub(crate) fn pattern_matches(pattern: &str, key_path: &str) -> bool {
+    if pattern_matches_case_sensitive(pattern, key_path) {
+        return true;
+    }
+    // Field names differ in case across sources for the same concept
+    // (kubectl env vars are UPPERCASE: `AWS_SECRET_ACCESS_KEY` must hit a
+    // `*secret*` rule). Retry lowercased; skipped when both sides are
+    // already lowercase, so the common case pays nothing extra.
+    if pattern.bytes().any(|b| b.is_ascii_uppercase())
+        || key_path.bytes().any(|b| b.is_ascii_uppercase())
+    {
+        return pattern_matches_case_sensitive(
+            &pattern.to_ascii_lowercase(),
+            &key_path.to_ascii_lowercase(),
+        );
+    }
+    false
+}
+
+fn pattern_matches_case_sensitive(pattern: &str, key_path: &str) -> bool {
     // Fast path: `*` matches everything.
     if pattern == "*" {
         return true;
@@ -572,6 +683,9 @@ pub(crate) fn replace_by_signal(
     }
     let replaced = store.get_or_insert(&sig.category, value)?;
     register_escaped_aliases(store, &sig.category, value, replaced.as_str());
+    if replaced != value {
+        note_field_replacement();
+    }
     Ok(Some(replaced.to_string()))
 }
 
@@ -584,10 +698,40 @@ pub(crate) fn find_matching_rule<'a>(
     key_path: &str,
     profile: &'a FileTypeProfile,
 ) -> Option<&'a FieldRule> {
+    find_matching_rule_with_siblings(key_path, profile, None)
+}
+
+/// Like [`find_matching_rule`], but with sibling context: a rule carrying a
+/// `when_sibling` predicate matches only when the same object's sibling field
+/// satisfies it. Without context (`None`) such rules never match and
+/// evaluation falls through to later rules in the list.
+#[must_use]
+pub(crate) fn find_matching_rule_with_siblings<'a>(
+    key_path: &str,
+    profile: &'a FileTypeProfile,
+    siblings: Option<&std::collections::HashMap<String, String>>,
+) -> Option<&'a FieldRule> {
+    profile.fields.iter().find(|rule| {
+        pattern_matches(&rule.pattern, key_path)
+            && match &rule.when_sibling {
+                None => true,
+                Some(ws) => siblings.is_some_and(|m| {
+                    m.get(&ws.key)
+                        .is_some_and(|v| ws.equals.iter().any(|e| e == v))
+                }),
+            }
+    })
+}
+
+/// Whether any rule with a `when_sibling` predicate pattern-matches this
+/// path — the signal that a span walker must defer the field's decision
+/// until the whole object's scalar members are known.
+#[must_use]
+pub(crate) fn path_needs_sibling_context(key_path: &str, profile: &FileTypeProfile) -> bool {
     profile
         .fields
         .iter()
-        .find(|rule| pattern_matches(&rule.pattern, key_path))
+        .any(|rule| rule.when_sibling.is_some() && pattern_matches(&rule.pattern, key_path))
 }
 
 // ---------------------------------------------------------------------------
@@ -703,10 +847,28 @@ pub(crate) fn walk_tree<V: TreeNode>(
             limits::DEFAULT_DEPTH
         )));
     }
+    // Sibling pre-pass: when the profile carries `when_sibling` rules,
+    // collect this object's scalar members first so those rules can be
+    // evaluated with full context (the sibling may appear after the value
+    // in member order). Values are the pre-replacement originals.
+    let mut siblings: Option<std::collections::HashMap<String, String>> = None;
+    if profile.fields.iter().any(|r| r.when_sibling.is_some()) {
+        let mut map = std::collections::HashMap::new();
+        value.for_each_map_entry(|key, v| {
+            if let Some(s) = v.as_str_mut() {
+                map.insert(key.to_string(), s.clone());
+            } else if v.is_scalar() {
+                map.insert(key.to_string(), v.scalar_to_string());
+            }
+            Ok(())
+        })?;
+        siblings = Some(map);
+    }
     value.for_each_map_entry(|key, v| {
         let path = build_path(prefix, key);
         if let Some(s) = v.as_str_mut() {
-            if let Some(rule) = find_matching_rule(&path, profile) {
+            if let Some(rule) = find_matching_rule_with_siblings(&path, profile, siblings.as_ref())
+            {
                 *s = replace_value(s, rule, store)?;
             } else if let Some(sig) = find_field_signal(key, &profile.field_name_signals) {
                 if let Some(replaced) = replace_by_signal(s, sig, store)? {
@@ -714,7 +876,8 @@ pub(crate) fn walk_tree<V: TreeNode>(
                 }
             }
         } else if v.is_scalar() {
-            if let Some(rule) = find_matching_rule(&path, profile) {
+            if let Some(rule) = find_matching_rule_with_siblings(&path, profile, siblings.as_ref())
+            {
                 let repr = v.scalar_to_string();
                 let replaced = replace_value(&repr, rule, store)?;
                 v.set_string(replaced);
@@ -729,12 +892,71 @@ pub(crate) fn walk_tree<V: TreeNode>(
         }
         Ok(())
     })?;
-    value.for_each_seq_item(|item| walk_tree(item, prefix, profile, store, depth + 1, format_name))
+    value.for_each_seq_item(|item| {
+        // Array elements are path-transparent (mirrors the span walker in
+        // json_proc): a string/scalar element is matched against the parent
+        // path, so a rule `args` scrubs every element of `"args": […]`.
+        if item.as_str_mut().is_some() || item.is_scalar() {
+            if let Some(rule) = find_matching_rule(prefix, profile) {
+                let repr = match item.as_str_mut() {
+                    Some(s) => s.clone(),
+                    None => item.scalar_to_string(),
+                };
+                let replaced = replace_value(&repr, rule, store)?;
+                item.set_string(replaced);
+            } else {
+                let leaf_key = prefix.rsplit('.').next().unwrap_or(prefix);
+                if let Some(sig) = find_field_signal(leaf_key, &profile.field_name_signals) {
+                    let repr = match item.as_str_mut() {
+                        Some(s) => s.clone(),
+                        None => item.scalar_to_string(),
+                    };
+                    if let Some(replaced) = replace_by_signal(&repr, sig, store)? {
+                        item.set_string(replaced);
+                    }
+                }
+            }
+            Ok(())
+        } else {
+            walk_tree(item, prefix, profile, store, depth + 1, format_name)
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod apply_edits_tests {
+    use super::{apply_edits, Replacement};
+
+    #[test]
+    fn valid_edits_apply_in_order() {
+        let content = b"aaa bbb ccc";
+        let edits = vec![Replacement::new(4, 7, "X"), Replacement::new(0, 3, "Y")];
+        let out = apply_edits(content, edits).unwrap();
+        assert_eq!(out, b"Y X ccc");
+    }
+
+    #[test]
+    fn invalid_edits_error_instead_of_silently_dropping() {
+        // Regression: overlapping / out-of-range edits used to be skipped
+        // with `continue`, silently leaving the matched secret in the output.
+        let content = b"0123456789";
+        for bad in [
+            vec![Replacement::new(0, 5, "A"), Replacement::new(3, 8, "B")], // overlap
+            vec![Replacement::new(4, 20, "A")],                             // past end
+            vec![Replacement::new(6, 2, "A")],                              // inverted
+        ] {
+            let err = apply_edits(content, bad).expect_err("invalid edit must error");
+            assert!(
+                err.to_string().contains("span"),
+                "expected span-edit error, got: {err}"
+            );
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -1,8 +1,8 @@
 [package]
 name = "scour-secrets"
-version = "0.20.0"
+version = "1.0.0"
 edition = "2021"
-rust-version = "1.86"
+rust-version = "1.89"
 description = "Deterministic one-way data sanitization engine"
 license = "Apache-2.0"
 repository = "https://github.com/kayelohbyte/scour-secrets"
@@ -18,12 +18,12 @@ name = "scour_secrets"
 path = "src/lib.rs"
 
 [features]
-# Full build (CLI binary + all processors). This is what `cargo install` and
-# the release artifacts produce.
-default = ["cli", "archive", "structured"]
+# Full build (CLI binary + MCP server + all processors). This is what
+# `cargo install` and the release artifacts produce.
+default = ["cli", "mcp", "archive", "structured"]
 # CLI binary deps. Implies all processors so the installed `scour-secrets` tool is
 # fully featured. Library-only users can drop this via `default-features = false`.
-cli = ["dep:clap", "dep:ureq", "dep:walkdir", "dep:ctrlc", "dep:rpassword", "dep:tracing-subscriber", "archive", "structured"]
+cli = ["dep:clap", "dep:nix", "dep:ureq", "dep:walkdir", "dep:ctrlc", "dep:rpassword", "dep:tracing-subscriber", "archive", "structured"]
 # Archive processing (zip / tar / tar.gz).
 archive = ["dep:zip", "dep:tar", "dep:flate2"]
 # CSV and XML structured processors. (JSON/YAML/TOML/INI/env/key-value/log are
@@ -31,6 +31,9 @@ archive = ["dep:zip", "dep:tar", "dep:flate2"]
 # saphyr-parser / toml_edit — for format-preserving in-place editing.)
 structured = ["dep:csv", "dep:csv-core", "dep:quick-xml"]
 bench = []
+# MCP server (`scour-secrets mcp`): stdio and Streamable HTTP, built on the
+# official Rust SDK.
+mcp = ["cli", "dep:rmcp", "dep:tokio", "dep:schemars", "dep:axum", "dep:tempfile"]
 
 [dependencies]
 aho-corasick = "1"
@@ -49,16 +52,13 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # Lenient JSON (comments, unquoted keys, trailing commas, single quotes) —
 # fallback parse for app configs written by relaxed parsers (e.g. Dataiku
 # project variables), used only when strict JSON parsing fails.
-# Pinned to 0.4: every 1.x release uses let-chains (Rust 1.88+), above this
-# crate's MSRV of 1.86.
-json5 = "0.4"
+json5 = "1"
 serde_yaml_ng = "0.10"
 toml = "0.8"
 # Span-preserving structured editing (format-preserving in-place value redaction).
 toml_edit = "0.22"
 # Byte-position JSON parsing for span-based JSON editing (no big-int/py features).
-# Pinned to 0.13 (MSRV 1.83); 0.14+ require Rust 1.88, above this crate's MSRV.
-jiter = { version = "0.13", default-features = false }
+jiter = { version = "0.19", default-features = false }
 # Span-aware YAML event parser for format-preserving YAML value redaction.
 saphyr-parser = "0.0.6"
 # Structured processors (feature = "structured")
@@ -67,7 +67,7 @@ csv = { version = "1", optional = true }
 # Low-level CSV state machine (byte-accurate field spans for in-place editing).
 csv-core = { version = "0.1", optional = true }
 # Archive processors (feature = "archive")
-zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 tar = { version = "0.4.45", optional = true }
 flate2 = { version = "1", optional = true }
 # CLI-only (feature = "cli")
@@ -79,6 +79,12 @@ ureq = { version = "2", features = ["json"], optional = true }
 # CLI-only: the binary's logging setup. Library consumers emit `tracing` events
 # but bring their own subscriber, so this stays behind the `cli` feature.
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"], optional = true }
+# MCP server (feature = "mcp")
+rmcp = { version = "3.12", default-features = false, features = ["base64", "server", "transport-io", "transport-streamable-http-server"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "process", "time", "sync", "io-util", "net", "fs", "signal"], optional = true }
+schemars = { version = "1", optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
+tempfile = { version = "3", optional = true }
 # Core (always built)
 tracing = "0.1"
 rayon = "1"
@@ -86,7 +92,7 @@ glob = "0.3"
 bytecount = "0.6"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.29", features = ["fs"] }
+nix = { version = "0.29", features = ["fs"], optional = true }
 
 [dev-dependencies]
 proptest = "1"
@@ -103,6 +109,8 @@ harness = false
 [[bench]]
 name = "streaming_bench"
 harness = false
+# Builds fixture tar.gz archives with the optional `tar`/`flate2` deps.
+required-features = ["archive"]
 
 [[bin]]
 name = "scour-secrets"
@@ -113,3 +121,8 @@ required-features = ["cli"]
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[lints.clippy]
+# Clippy 1.100 asks for `assert_eq!(v, [])` over `assert!(v.is_empty())`; the
+# second reads better and the failure message adds nothing for an empty check.
+assert_is_empty = "allow"

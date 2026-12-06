@@ -189,6 +189,7 @@ fn stdin_pipeline_forced_progress_keeps_stdout_clean() {
     assert!(!stdout.contains("done"));
 }
 
+#[cfg(feature = "archive")]
 #[test]
 fn multi_input_writes_per_file_outputs_with_matching_extensions() {
     let dir = tempdir().unwrap();

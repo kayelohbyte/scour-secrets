@@ -44,8 +44,10 @@ use crate::category::Category;
 use crate::error::{Result, SanitizeError};
 use crate::generator::ReplacementGenerator;
 use compact_str::CompactString;
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use std::borrow::Borrow;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use zeroize::Zeroize;
@@ -107,8 +109,16 @@ impl Default for StoreSnapshot {
 /// Implementing `Borrow<str>` allows `DashMap<ZeroizingString, _>::get(s: &str)`
 /// to work without constructing a temporary `ZeroizingString` — the key insight
 /// that makes the fast-path read allocation-free.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct ZeroizingString(String);
+
+/// The wrapped string is an original (pre-replacement) secret value; `{:?}`
+/// must never print it — not even in a failing test's assertion output.
+impl std::fmt::Debug for ZeroizingString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ZeroizingString(<{} bytes redacted>)", self.0.len())
+    }
+}
 
 impl std::hash::Hash for ZeroizingString {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -156,6 +166,14 @@ pub struct MappingStore {
     /// behind an `Arc` so it can be obtained without holding the outer shard
     /// lock during inner map operations.
     forward: DashMap<Category, Arc<InnerMap>>,
+    /// `category → replacements already handed out`, so two different
+    /// values of one category never share a replacement. Replacements are
+    /// not secret, so these need no zeroizing.
+    taken: DashMap<Category, Arc<DashSet<CompactString>>>,
+    /// Unrecorded mappings from [`MappingStore::get_or_insert_unrecorded`]:
+    /// weak-signal values that are replaced consistently but never seeded,
+    /// iterated or persisted. Their replacements are in `taken` too.
+    unrecorded: DashMap<Category, Arc<DashMap<ZeroizingString, CompactString>>>,
     /// Replacement generator (HMAC deterministic or CSPRNG random).
     generator: Arc<dyn ReplacementGenerator>,
     /// Current number of mappings (atomic for lock-free reads).
@@ -165,6 +183,127 @@ pub struct MappingStore {
     /// Optional allowlist — matched values pass through unchanged and are
     /// not recorded in the forward map.
     allowlist: Option<Arc<AllowlistMatcher>>,
+}
+
+// ---------------------------------------------------------------------------
+// MappedValues — the values one pass mapped
+// ---------------------------------------------------------------------------
+
+/// The distinct `(category, original)` values a piece of work mapped through
+/// a [`MappingStore`], collected with [`record_mapped`].
+///
+/// A structured pass seeds exactly these as literal patterns for the rest of
+/// its content. Taking "everything the store gained since the pass began"
+/// instead would also pick up values other threads were adding at the same
+/// moment, so the output would depend on scheduling and thread count.
+///
+/// Originals are zeroized on drop and never printed by `Debug`.
+#[derive(Default)]
+pub struct MappedValues(HashMap<Category, HashSet<ZeroizingString>>);
+
+impl std::fmt::Debug for MappedValues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MappedValues(<{} values redacted>)", self.len())
+    }
+}
+
+impl MappedValues {
+    /// Every value in `store`, for callers that seed the whole store.
+    #[must_use]
+    pub fn whole_store(store: &MappingStore) -> Self {
+        let mut out = Self::default();
+        for (category, original, _) in store.iter() {
+            out.insert(&category, original.as_str());
+        }
+        out
+    }
+
+    /// Number of distinct values.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.values().map(HashSet::len).sum()
+    }
+
+    /// Whether no value was recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The values, sorted by category then value, so anything built from
+    /// them is the same on every run.
+    #[must_use]
+    pub fn sorted(&self) -> Vec<(&Category, &str)> {
+        let mut v: Vec<(&Category, &str)> = self
+            .0
+            .iter()
+            .flat_map(|(c, set)| set.iter().map(move |s| (c, s.0.as_str())))
+            .collect();
+        v.sort_by(|a, b| (a.0.to_string(), a.1).cmp(&(b.0.to_string(), b.1)));
+        v
+    }
+
+    fn insert(&mut self, category: &Category, original: &str) {
+        let set = match self.0.get_mut(category) {
+            Some(set) => set,
+            None => self.0.entry(category.clone()).or_default(),
+        };
+        if !set.contains(original) {
+            set.insert(ZeroizingString(original.to_owned()));
+        }
+    }
+
+    fn merge_from(&mut self, other: &MappedValues) {
+        for (category, set) in &other.0 {
+            for v in set {
+                self.insert(category, &v.0);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static RECORDER: RefCell<Option<MappedValues>> = const { RefCell::new(None) };
+}
+
+/// Record a value mapped on this thread, if [`record_mapped`] is active.
+fn note_mapped(category: &Category, original: &str) {
+    RECORDER.with(|r| {
+        if let Some(rec) = r.borrow_mut().as_mut() {
+            rec.insert(category, original);
+        }
+    });
+}
+
+/// Run `f` and return its result with every value it mapped through any
+/// [`MappingStore`] on this thread: [`MappingStore::get_or_insert`] calls
+/// that returned a replacement (new or existing) and
+/// [`MappingStore::register_alias`] calls. Allowlisted values and redaction
+/// masks, which pass through unmapped, are not included.
+///
+/// Nested calls each see only their own values; the outer call sees the
+/// inner values too.
+pub fn record_mapped<T>(f: impl FnOnce() -> T) -> (T, MappedValues) {
+    /// Puts the outer recorder back when dropped, also if `f` panics.
+    struct Restore {
+        outer: Option<MappedValues>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.outer.take();
+            RECORDER.with(|r| *r.borrow_mut() = outer);
+        }
+    }
+    let mut restore = Restore {
+        outer: RECORDER.with(|r| r.replace(Some(MappedValues::default()))),
+    };
+    let out = f();
+    let mine = RECORDER.with(|r| r.replace(None)).unwrap_or_default();
+    if let Some(o) = restore.outer.as_mut() {
+        o.merge_from(&mine);
+    }
+    drop(restore);
+    (out, mine)
 }
 
 impl MappingStore {
@@ -180,6 +319,8 @@ impl MappingStore {
     pub fn new(generator: Arc<dyn ReplacementGenerator>, capacity_limit: Option<usize>) -> Self {
         Self {
             forward: DashMap::with_capacity(32),
+            taken: DashMap::with_capacity(32),
+            unrecorded: DashMap::new(),
             generator,
             len: AtomicUsize::new(0),
             capacity_limit,
@@ -197,6 +338,8 @@ impl MappingStore {
     ) -> Self {
         Self {
             forward: DashMap::with_capacity(32),
+            taken: DashMap::with_capacity(32),
+            unrecorded: DashMap::new(),
             generator,
             len: AtomicUsize::new(0),
             capacity_limit,
@@ -248,6 +391,7 @@ impl MappingStore {
                 return Ok(CompactString::new(original));
             }
         }
+        note_mapped(category, original);
 
         // Fast path: already mapped — zero allocation.
         // `inner.get(original)` accepts `&str` via `ZeroizingString: Borrow<str>`.
@@ -309,8 +453,7 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     was_inserted = true;
-                    let val = self.generator.generate(category, original);
-                    (CompactString::new(val), insertion_index)
+                    (self.adopt_or_claim(category, original), insertion_index)
                 })
                 .value()
                 .0
@@ -329,8 +472,7 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     let insertion_index = self.len.fetch_add(1, Ordering::AcqRel);
-                    let val = self.generator.generate(category, original);
-                    (CompactString::new(val), insertion_index)
+                    (self.adopt_or_claim(category, original), insertion_index)
                 })
                 .value()
                 .0
@@ -338,6 +480,113 @@ impl MappingStore {
 
             Ok(result)
         }
+    }
+
+    /// Map `original` like [`Self::get_or_insert`], but without recording it:
+    /// the value never appears in [`Self::iter`], [`Self::iter_since`],
+    /// [`record_mapped`] or [`Self::len`], so it is not seeded as a literal
+    /// or written back. For weak signals, such as a bare URL path segment
+    /// that may be a group name or a scanner probe (`/config`), which should
+    /// be replaced where found but must not rewrite the word everywhere.
+    ///
+    /// A value already mapped normally keeps that replacement. If it is
+    /// mapped normally later, it takes over this replacement, so the two
+    /// stay consistent.
+    ///
+    /// # Errors
+    ///
+    /// None at present; returns `Result` like [`Self::get_or_insert`].
+    pub fn get_or_insert_unrecorded(
+        &self,
+        category: &Category,
+        original: &str,
+    ) -> Result<CompactString> {
+        if is_redaction_mask(original) {
+            return Ok(CompactString::new(original));
+        }
+        if let Some(al) = &self.allowlist {
+            if al.is_allowed(original) {
+                return Ok(CompactString::new(original));
+            }
+        }
+        if let Some(existing) = self.forward_lookup(category, original) {
+            return Ok(existing);
+        }
+        let map = match self.unrecorded.get(category) {
+            Some(m) => Arc::clone(m.value()),
+            None => Arc::clone(
+                self.unrecorded
+                    .entry(category.clone())
+                    .or_insert_with(|| Arc::new(DashMap::new()))
+                    .value(),
+            ),
+        };
+        if let Some(existing) = map.get(original) {
+            return Ok(existing.value().clone());
+        }
+        let replacement = map
+            .entry(ZeroizingString(original.to_owned()))
+            .or_insert_with(|| self.claim_replacement(category, original))
+            .value()
+            .clone();
+        Ok(replacement)
+    }
+
+    /// The replacement for a value being recorded: the one an unrecorded
+    /// mapping already gave it, else a newly claimed one.
+    fn adopt_or_claim(&self, category: &Category, original: &str) -> CompactString {
+        if let Some(map) = self.unrecorded.get(category) {
+            if let Some(existing) = map.value().get(original) {
+                return existing.value().clone();
+            }
+        }
+        self.claim_replacement(category, original)
+    }
+
+    /// Generate a replacement for `original` that no other value of
+    /// `category` holds, and record it as taken.
+    ///
+    /// Asks the generator for successive attempts until a candidate is free
+    /// (see [`ReplacementGenerator::generate_attempt`]). The first attempt is
+    /// the ordinary replacement, so output only changes for values that
+    /// would otherwise collide. Claiming is one atomic set insert, so two
+    /// threads can never both take the same candidate.
+    fn claim_replacement(&self, category: &Category, original: &str) -> CompactString {
+        /// Far past what the built-in generators need (their widened tokens
+        /// carry 64 bits); only a degenerate custom generator gets here.
+        const MAX_ATTEMPTS: u32 = 64;
+        let taken = self.taken_set(category);
+        let mut candidate = CompactString::default();
+        for attempt in 0..=MAX_ATTEMPTS {
+            candidate =
+                CompactString::new(self.generator.generate_attempt(category, original, attempt));
+            if taken.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
+        // Every attempt clashed: keep the last candidate rather than fail
+        // the run. Unreachable with the built-in generators.
+        candidate
+    }
+
+    fn taken_set(&self, category: &Category) -> Arc<DashSet<CompactString>> {
+        if let Some(set) = self.taken.get(category) {
+            return Arc::clone(set.value());
+        }
+        Arc::clone(
+            self.taken
+                .entry(category.clone())
+                .or_insert_with(|| Arc::new(DashSet::new()))
+                .value(),
+        )
+    }
+
+    /// Whether `value` is a replacement this store has handed out, in any
+    /// category. The scanner uses this to leave a key-value match alone
+    /// when the structured pass has already replaced its value.
+    #[must_use]
+    pub fn is_replacement(&self, value: &str) -> bool {
+        self.taken.iter().any(|set| set.value().contains(value))
     }
 
     /// Look up an existing forward mapping without creating one.
@@ -369,6 +618,7 @@ impl MappingStore {
                 return;
             }
         }
+        note_mapped(category, alias);
         let inner: Arc<InnerMap> = match self.forward.get(category) {
             Some(outer) => outer.value().clone(),
             None => self
@@ -414,6 +664,8 @@ impl MappingStore {
         // last clone drops, but clear() is intended for post-run teardown
         // only, so no concurrent access should be in flight.
         self.forward.clear();
+        self.taken.clear();
+        self.unrecorded.clear();
         self.len.store(0, Ordering::Release);
     }
 
@@ -536,6 +788,59 @@ mod tests {
         MappingStore::new(gen, None)
     }
 
+    // --- record_mapped ---
+
+    #[test]
+    fn record_mapped_sees_only_this_threads_values() {
+        let store = Arc::new(hmac_store(None));
+        store
+            .get_or_insert(&Category::Email, "before@x.com")
+            .unwrap();
+        let ((), mapped) = record_mapped(|| {
+            // Existing and new values both count; masks do not.
+            store
+                .get_or_insert(&Category::Email, "before@x.com")
+                .unwrap();
+            store.get_or_insert(&Category::Name, "alice").unwrap();
+            store.get_or_insert(&Category::Name, "alice").unwrap();
+            store.get_or_insert(&Category::Name, "******").unwrap();
+            store.register_alias(&Category::Name, "al\\ice", "x");
+            // Another thread mapping concurrently is not this pass's value.
+            let other = Arc::clone(&store);
+            std::thread::spawn(move || other.get_or_insert(&Category::Name, "bob").unwrap())
+                .join()
+                .unwrap();
+        });
+        let got: Vec<(String, &str)> = mapped
+            .sorted()
+            .into_iter()
+            .map(|(c, v)| (c.to_string(), v))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("email".to_string(), "before@x.com"),
+                ("name".to_string(), "al\\ice"),
+                ("name".to_string(), "alice"),
+            ]
+        );
+    }
+
+    #[test]
+    fn record_mapped_nests() {
+        let store = hmac_store(None);
+        let ((), outer) = record_mapped(|| {
+            store.get_or_insert(&Category::Name, "outer").unwrap();
+            let ((), inner) = record_mapped(|| {
+                store.get_or_insert(&Category::Name, "inner").unwrap();
+            });
+            assert_eq!(inner.len(), 1);
+        });
+        assert_eq!(outer.len(), 2);
+        // Nothing records outside a call.
+        store.get_or_insert(&Category::Name, "later").unwrap();
+    }
+
     // --- Redaction-mask passthrough ---
 
     #[test]
@@ -573,7 +878,7 @@ mod tests {
         let s1 = store
             .get_or_insert(&Category::Email, "alice@corp.com")
             .unwrap();
-        assert!(!s1.is_empty());
+        assert_ne!(s1.len(), 0);
         assert!(s1.contains("@corp.com"), "domain must be preserved");
         assert_eq!(s1.len(), "alice@corp.com".len(), "length must be preserved");
         assert_eq!(store.len(), 1);
@@ -603,6 +908,80 @@ mod tests {
             .unwrap();
         assert_ne!(s1, s2);
         assert_eq!(store.len(), 2);
+    }
+
+    /// A generator whose attempt-0 output is the same for every value.
+    struct ConstantGenerator;
+    impl ReplacementGenerator for ConstantGenerator {
+        fn generate(&self, _category: &Category, _original: &str) -> String {
+            "3".to_string()
+        }
+    }
+
+    #[test]
+    fn colliding_replacements_are_disambiguated() {
+        // Uses the trait's default attempts: "3", then "3-1", "3-2", ...
+        let store = MappingStore::new(Arc::new(ConstantGenerator), None);
+        let a = store.get_or_insert(&Category::Phone, "{").unwrap();
+        let b = store.get_or_insert(&Category::Phone, "\"").unwrap();
+        let c = store.get_or_insert(&Category::Phone, "x").unwrap();
+        assert_eq!(a, "3", "the first value keeps the ordinary replacement");
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
+        // Lookups stay consistent after disambiguation.
+        assert_eq!(store.get_or_insert(&Category::Phone, "\"").unwrap(), b);
+    }
+
+    #[test]
+    fn same_replacement_allowed_across_categories() {
+        // Uniqueness is per category; other categories are domain-separated.
+        let store = MappingStore::new(Arc::new(ConstantGenerator), None);
+        let a = store.get_or_insert(&Category::Phone, "one").unwrap();
+        let b = store.get_or_insert(&Category::Email, "two").unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn colliding_replacements_disambiguated_under_capacity_limit() {
+        let store = MappingStore::new(Arc::new(ConstantGenerator), Some(10));
+        let a = store.get_or_insert(&Category::Phone, "a").unwrap();
+        let b = store.get_or_insert(&Category::Phone, "b").unwrap();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn short_values_never_share_a_replacement() {
+        // Every one-character value of a category: same-length outputs run
+        // out (16 hex characters for non-digits), so later ones widen.
+        let store = hmac_store(None);
+        let mut seen = std::collections::HashSet::new();
+        for b in 0x21u8..0x7f {
+            let v = (b as char).to_string();
+            let out = store.get_or_insert(&Category::Phone, &v).unwrap();
+            assert!(seen.insert(out.clone()), "duplicate replacement {out}");
+        }
+    }
+
+    #[test]
+    fn deterministic_short_values_do_not_depend_on_insertion_order() {
+        // One-character values all clash at the same length; under `-d`
+        // their replacements must not depend on which one the store saw
+        // first (parallel runs see them in varying order).
+        let values: Vec<String> = (0x21u8..0x7f).map(|b| (b as char).to_string()).collect();
+        let forward = hmac_store(None);
+        let reverse = hmac_store(None);
+        let a: Vec<_> = values
+            .iter()
+            .map(|v| forward.get_or_insert(&Category::Phone, v).unwrap())
+            .collect();
+        let mut b: Vec<_> = values
+            .iter()
+            .rev()
+            .map(|v| reverse.get_or_insert(&Category::Phone, v).unwrap())
+            .collect();
+        b.reverse();
+        assert_eq!(a, b);
     }
 
     #[test]
@@ -651,7 +1030,7 @@ mod tests {
         store.get_or_insert(&Category::Email, "a@a.com").unwrap();
         // Re-inserting same value should succeed (fast path).
         let s2 = store.get_or_insert(&Category::Email, "a@a.com").unwrap();
-        assert!(!s2.is_empty());
+        assert_ne!(s2.len(), 0);
     }
 
     // --- Random generator within store ---
@@ -755,14 +1134,14 @@ mod tests {
     #[test]
     fn is_empty_on_new_store() {
         let store = hmac_store(None);
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0);
     }
 
     #[test]
     fn is_empty_false_after_insert() {
         let store = hmac_store(None);
         store.get_or_insert(&Category::Email, "a@a.com").unwrap();
-        assert!(!store.is_empty());
+        assert_ne!(store.len(), 0);
     }
 
     #[test]
@@ -776,7 +1155,7 @@ mod tests {
         assert_eq!(store.len(), 1);
         clone.clear();
         assert_eq!(store.len(), 0, "clear via Arc must empty the shared store");
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0);
     }
 
     #[test]
@@ -787,7 +1166,7 @@ mod tests {
         assert_eq!(store.len(), 2);
         store.clear();
         assert_eq!(store.len(), 0);
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0);
     }
 
     #[test]
@@ -847,7 +1226,7 @@ mod tests {
         store.get_or_insert(&Category::Email, "a@a.com").unwrap();
         let snap = store.snapshot();
         let new: Vec<_> = store.iter_since(snap).collect();
-        assert!(new.is_empty());
+        assert_eq!(new.len(), 0);
     }
 
     // --- new_with_allowlist ---

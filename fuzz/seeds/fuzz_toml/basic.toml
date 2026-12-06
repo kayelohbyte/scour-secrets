@@ -1,0 +1,5 @@
+title = "cfg"
+[db]
+password = "hunter2"
+email = "a@b.com"
+port = 5432

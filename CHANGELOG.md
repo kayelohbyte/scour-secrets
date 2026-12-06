@@ -5,6 +5,443 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **Library: the structured pass reports the values it mapped.**
+  `ContentPipeline::structured_base` returns a `StructuredOutput` (bytes,
+  field-edit count, `mapped`), and `format_preserving_scanner` and
+  `discovered_literals` take those `MappedValues` instead of a
+  `StoreSnapshot`. `record_mapped` collects the values any work maps on
+  the current thread. `MappingStore::get_or_insert_unrecorded` maps a value
+  consistently without recording it (not iterated, seeded or persisted).
+  `ContentPipeline` has a new `fallback_profiles` field (with
+  `output_profile_for`), and `ArchiveProcessor::with_fallback_profiles`
+  sets it for archive entries; `FileTypeProfile::builtin_fallbacks` builds
+  the JSON/YAML/TOML/env profiles the CLI uses.
+
+- **MSRV raised to Rust 1.89** (from 1.86). This lets the MCP server build
+  by default and lifts the version pins that held `json5` at 0.4, `jiter`
+  at 0.13 and rmcp's `uuid` below 1.27.
+- **Archive discovery matches the processing pass.** The pre-pass that
+  collects structured field values now decompresses `.gz` entries, descends
+  into nested archives, and runs the same edit-then-literal structured pass
+  as plain files. Values that only appear in such entries (or in
+  multi-document YAML entries) are now redacted in every other file of the
+  run. Output for such runs, including `--deterministic` output, differs
+  from earlier versions wherever these values now get redacted.
+- **Entropy detection is never skipped silently.** Content that cannot be
+  buffered (a structured file over `--max-structured-size` handled by a
+  streaming processor, a file over 256 MiB written to stdout, an archive
+  entry over the 256 MiB cap) now logs a warning naming it when entropy
+  detection is on. With `--strict` the run fails instead. Archive entries
+  of unknown size, including ones over `--max-structured-size`, are now
+  buffered up to that cap so entropy detection runs on them; they used to
+  stream without it. A `.gz` archive entry that turns out not to be
+  gzip now gets entropy detection like any other small entry.
+- **One label and one count rule for structured values.** A value a
+  profile discovered is reported as `profile-discovered:<category>`
+  everywhere; the per-file pass used to report the same value as
+  `field:<category>`. In-place field edits count once each under
+  `profile-field` for files, stdin and archive entries alike. Stdin used to
+  count discovered values by store growth, and archive entries did not
+  count field edits at all, so report totals for those inputs change.
+- **A malformed profile-matched archive entry now logs a warning** naming
+  the entry (never its content) before falling back to the scanner. It used
+  to fall back silently.
+- **`-f/--format`, `--log-format` and `--log-level` take a fixed list of
+  values**, shown in `--help` and checked when the command line is parsed,
+  so a typo fails with the valid choices instead of a later error. A bad
+  `log_format` or `log_level` in a settings file or project config is a
+  parse error for that file (see Behaviour changes).
+
+### Renamed
+
+These are breaking: the old spellings are gone, with no alias.
+
+- **`test-pattern -P` → `-e`** (`--pattern` is unchanged). `-P` means
+  `--password-file` everywhere else.
+- **`template --overwrite` → `--force` / `-f`**, as in every other command.
+- **`allow-test` → `test-allow`**, pairing it with `test-pattern`.
+- **`--no-structured-handoff` → `--no-write-back`** and **`--handoff-file`
+  → `--discovered-file`**, with the settings keys `no_write_back` and
+  `discovered_file`. The old settings keys are ignored. The MCP tools'
+  `no_structured_handoff` parameter keeps its name.
+- **`--quick` → `--extra-pattern`.** Report labels are
+  `extra-pattern:<position>`.
+
+### Behaviour changes
+
+- **`scan --findings` takes an optional PATH**, like the default mode. It
+  used to be a plain switch, so `scan --findings out.ndjson` scanned
+  `out.ndjson` as an input; now it writes the findings there. A bare
+  `--findings` still writes to stdout, so put inputs before it.
+- **A secrets file named `*.enc` is decrypted without
+  `--encrypted-secrets`**, in the default mode, `scan` and project
+  configs, as the MCP server already did. The flag still forces decryption
+  for any other name. A plaintext file named `.enc` now fails to decrypt.
+- **`--llm-key-file FILE`** replaces `--llm-key` (see Removed).
+- **A config file that cannot be parsed or read stops the run.** An
+  existing `.scour-secrets.yaml` (or the file `SCOUR_SECRETS_CONFIG` names)
+  or `settings.yaml` that is not valid, or that has a value of the wrong
+  type, used to be ignored with a warning, so settings such as `strict` or
+  `exclude_path` silently stopped applying. The run now exits 1 with an
+  error naming the file; `show-config` does the same. Set
+  `SCOUR_SECRETS_NO_CONFIG=1` or `SCOUR_SECRETS_NO_SETTINGS=1` to skip a
+  file while you fix it. `SCOUR_SECRETS_CONFIG` naming a file that does not
+  exist is an error too; it used to warn and run without project config.
+
+### Removed
+
+- **`--llm-key KEY`.** A key in argv shows in process listings. Use the new
+  `--llm-key-file FILE` (one line, mode 0600/0400) or
+  `SCOUR_SECRETS_LLM_KEY`.
+
+- **`--no-progress`** (default mode and `scan`), deprecated since the
+  `--progress` flag arrived. Use `--progress off`; `scan` now accepts
+  `--progress` too. The settings-file key `no_progress` still works.
+- **The Deno MCP server (`scour-secrets-mcp`)** and its release artifacts.
+  Register `scour-secrets mcp` instead: same tools and environment
+  variables, minus `SCOUR_SECRETS_BIN` (the server runs its own binary).
+  The end-to-end MCP suite moved to `tests/mcp_e2e/` and drives the
+  built-in server.
+
+### Fixed
+
+- **zip 2 → 9.** Clears six RustSec advisories against zip 2.6
+  (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548). They concern
+  extraction APIs that scour-secrets does not call, but the old version
+  failed the dependency audit.
+- **Hooks keep a secrets path that starts at `/` on Windows.** It was
+  treated as relative and prefixed with the repository root.
+- **The git hooks block commits and pushes with secrets again.** The scan
+  hooks passed files through `xargs`, which turns the "secrets found" exit
+  code 2 into 1 (macOS) or 123 (GNU); the hook only blocked on 2, so every
+  commit went through. This was broken since 0.9.0. A scan that fails now
+  blocks too, instead of printing "unexpected exit code" and letting the
+  commit through. The pre-push hook also lost its file list (a shell
+  variable cannot hold NUL bytes). Re-run `scour-secrets install-hook`
+  (with the same options) to update an installed hook. The rewritten hooks
+  also close older gaps:
+  - pre-commit scans the staged content (what the commit will contain),
+    not the working tree, and includes renamed and type-changed files;
+  - pre-push scans every commit being pushed as committed, so a secret
+    added and later removed still blocks; merges are scanned for what
+    differs from every parent;
+  - a file named like a flag (`--help`) is scanned as a file, not parsed as
+    an option, and a file named `-` is not read as standard input, in every
+    hook;
+  - a relative `-s` path resolves against the repository root, and the
+    repository's `.scour-secrets.yaml` applies.
+- **The sanitize-mode hook commits sanitized files.** It ran with
+  `--output .`, which writes `*-sanitized` copies at the repo root, and
+  then re-staged the untouched originals. It now uses `--in-place`, which
+  skips symlinks instead of replacing them with a regular file.
+- **`--app gitlab` no longer learns common words as names.** Scanner
+  probes in the workhorse log (`/version`, `/config`, `/text`,
+  `/actuator/gateway/routes`) were read as group and project names,
+  replaced across the whole bundle (the `"version"` JSON key, `text/html`,
+  `etc/selinux/config`) and saved to `discovered.yaml`, so every later run
+  repeated it. A bare route like these is now replaced only where it
+  appears and never seeded or saved; names in strong shapes (`/-/` routes,
+  clone paths, `/groups/…`, `/users/…`, API IDs) are still scrubbed
+  everywhere. GitLab's reserved top-level names (`uploads`, `assets`,
+  `help`, …) are never treated as namespaces. Delete the values from an
+  existing `apps/gitlab/discovered.yaml` (or the file itself) to undo past
+  runs.
+- **The key-name check runs without a profile.** JSON, YAML, TOML and env
+  files (and archive entries and stdin of those formats) are now parsed
+  even when no profile matches them, so a high-entropy value under
+  `token`, `secret`, `api_key` and the like is replaced, as the docs
+  said. Before, the check only ran on profile-matched files, and
+  `{"token": "<random 40 chars>"}` passed through untouched. The
+  `password=`/`api_key=` scanner patterns still run over the parsed file
+  (inside other values and in comments too), and fields under those key
+  names are replaced whole. Values found this way are not discovered
+  run-wide. `--no-field-signal` turns the check off; `--force-text` skips
+  parsing.
+- **`password=`/`api_key=` patterns run inside profile-matched files.** The
+  structured pass used to turn them off to avoid replacing a value twice,
+  so a secret inside another value (`"cmd": "mysql --password=…"`), a
+  connection string or a comment shipped verbatim, and `--fail-on-match`
+  missed it. They now stay on; a match whose value the structured pass
+  already replaced is skipped, so each secret keeps one token. A
+  `password` field of 6+ bytes is now replaced whatever its entropy, as in
+  plain text. Library: `MappingStore::is_replacement`.
+- **Replacements keep the file parseable.** A detector whose match
+  includes the value's quotes (`password = "…"`, the gitleaks
+  `hashicorp-tf-password` rule) now replaces what is inside them, so TOML
+  keeps a quoted string. A `password=` value no longer takes the closing
+  `}` or `]` of structure opened before its key on the same line
+  (`{password=…}`, YAML flow collections), nor the `\` of an escaped quote
+  (`"run \"password=…\""` in JSON); a password that really ends in one of
+  those bytes is still replaced whole. An auth-token detector skips a
+  value the structured pass already replaced, as the key-value patterns do.
+- **`--strict` stops on JSON/YAML/TOML/env that does not parse**, with or
+  without a profile (exit 1, nothing written). It used to scan such a file
+  as text and exit 0 unless a profile matched it.
+- **Output no longer depends on the thread count.** Each structured file
+  or archive entry adds its field values as literals for the rest of its
+  content. It used to add every value the shared store gained while it
+  ran, which, with entries processed in parallel, included values other
+  entries were adding at that moment. So `-d` output from `--threads 4`
+  and `--threads 5` differed (and varied between runs), and unrelated
+  values got redacted in logs. Each pass now adds only the values it
+  mapped itself.
+- **Rewriting an existing file keeps its permissions.** Atomic writes
+  created the replacement with the umask default, so an in-place rewrite
+  dropped an executable bit and could widen a 0600 file.
+
+- **Short field values no longer leak through env, ini, key_value, log and
+  command_output profiles.** These processors have no span edits, and their
+  redacted output was thrown away in favour of a rescan of the original
+  bytes that only matched values of four or more characters that are not
+  four-digit numbers. `PIN=1234`, `DB_PASSWORD=abc` and
+  `gitlab_rails['smtp_password'] = "9271"` shipped verbatim, with or without
+  `--strict`, in files, stdin and archives. The processor's own output is
+  now used, and its replacements count under `profile-field`. A field rule
+  now replaces its whole value where the rescan used to catch only part of
+  it (a gitlab.rb `sentry_dsn` is replaced as a URL, host included).
+  The same output is used when a YAML, JSON or TOML file's in-place edit
+  pass fails: that output is re-serialized, so the file's comments and
+  layout are lost, and a warning naming the file says so. (The rescan
+  used to keep them, at the cost of the leak above.)
+
+- **Password files are checked and read through one handle.** The
+  permission check ran on an opened file but the read reopened the path, so
+  a file swapped in between was read unchecked. `--password-file` and the
+  new `--llm-key-file` now share one reader that opens the file once.
+
+- **`--extra-pattern` (formerly `--quick`) patterns no longer leak into reports.** Each pattern's label
+  was `quick:<pattern>`, so a literal secret passed to `--quick` appeared
+  verbatim in the report, the findings and the run summary. Labels are now
+  `extra-pattern:<position>` (1-based, in command-line order).
+
+- **`scan --log-format` and `scan --log-level` now take effect**, as do
+  the `log_format` and `log_level` settings-file keys; logging used to
+  start before either was read. An explicit `--log-level` now beats
+  `SCOUR_SECRETS_LOG`, as `--help` always said; the variable still beats a
+  settings-file `log_level`.
+
+- **Two values never share a replacement.** Length-preserving replacements
+  of short values have few possible outputs (a one-character value has 16),
+  so two different values of one category could get the same placeholder.
+  The mapping store now checks every new replacement against the ones it
+  has handed out and asks the generator for another candidate on a clash:
+  first at the same length, then a longer `__SANITIZED_<hex>__` token.
+  Values that did not clash keep exactly the replacement they had.
+  `ReplacementGenerator` gains `generate_attempt`, with a default.
+  Under `--deterministic`, values under 4 bytes always get a
+  `__SANITIZED_<16 hex>__` token instead of a same-length one, so which
+  value of a clashing pair was seen first (which varies between parallel
+  runs) can no longer change the output.
+- **`--strict` and `--max-structured-size` apply inside archives.** Both
+  were ignored for archive entries: a malformed entry was always sanitized
+  by the fallback scanner, and entries were parsed up to the fixed 256 MiB
+  cap. A strict run now aborts on a malformed tar or zip entry and writes no
+  output archive.
+- **4-digit discovered values are no longer redacted run-wide.** A field
+  value such as `8080` or `2026` found by a profile became a literal for
+  every file in the run, rewriting ports and years in unrelated logs. The
+  run-wide scanner now uses the same seeding rule as the per-file pass.
+- **Bounded memory for archive entries without a size hint.** A
+  profile-matched entry whose size was unknown (or understated) was read
+  into memory whole before parsing. The read now stops one byte past
+  `--max-structured-size`, and a larger entry streams through the scanner.
+- **A structured file that falls back to the scanner keeps discovered
+  values redacted.** When a profile-matched file failed to parse, or was
+  over `--max-structured-size`, it was scanned without the values
+  discovered in the run's other files, so a password found in `good.yaml`
+  leaked from a malformed `bad.yaml`.
+- **Help texts:** the `encrypt`/`decrypt` examples passed a value to the
+  `--password` switch; `scan --report` and `scan --allow` described
+  behaviour the default mode does not have; `init-hook` named the wrong
+  settings directory.
+
+### Added
+
+- **`--in-place`** rewrites each input file with its sanitized version
+  (atomically, keeping the file's mode). It cannot be combined with
+  `--output`, `--dry-run` or stdin.
+- **`scan` accepts `--quiet`, `-f/--format`, `--no-baseline`,
+  `--include-binary` and `--force-text`**, with the default mode's
+  meanings. They used to be fixed off.
+- **`encrypt` and `decrypt` accept `-p` and `-P`** for `--password` and
+  `--password-file`, the same letters as the default mode and `scan`.
+- **`install-hook --app` accepts repeats and commas** like every other
+  `--app`; a repeated `--app` used to be a parse error here.
+- **Default-mode `--help` groups its flags** under Input and output,
+  Secrets and keys, Detection, Reports, Context extraction, LLM, Logging
+  and Performance.
+
+- **Gitleaks detector pack.** The built-in baseline now includes 218 rules
+  imported from the gitleaks default ruleset (MIT; see
+  `THIRD_PARTY_NOTICES.md`) — Shopify, Databricks, Atlassian, Azure,
+  Cloudflare, Datadog, every GitLab token prefix, Slack app/config tokens,
+  Vault, Sentry, PyPI, `curl -u` / `-H Authorization` credentials and ~180
+  more — up from ~30 provider patterns. Their test cases join the detection
+  corpus (2,670 positives, 136 hard negatives, all checked across chunk
+  boundaries). `scripts/import_gitleaks.py` regenerates both from a gitleaks
+  checkout. Not imported: `generic-api-key` (noisy without gitleaks'
+  stopword lists; `secret_kv` covers it), `private-key` and `jwt` (scour's own
+  rules are stronger) and the path-only `pkcs12-file`.
+- **Keyword gates for regex rules.** A `kind: regex` entry may carry
+  `keywords: [...]`: the rule then only runs on scanned text containing one
+  of them (ASCII case-insensitive), as in gitleaks. The imported rules use
+  their gitleaks keywords, which keeps loose alternatives (a bare 40-hex
+  token, a 32-char alphanumeric next to a vendor name) off unrelated logs.
+- **Built-in MCP server: `scour-secrets mcp`.** The MCP server now ships
+  inside the `scour-secrets` binary (cargo feature `mcp`, on by default). It
+  is built on rmcp, the official Rust SDK, speaks protocol 2026-07-28
+  alongside older revisions, and serves the same tools, parameters and
+  guards as the old Deno server. New: read-only and destructive tool
+  annotations, `structuredContent` with `outputSchema`, the three LLM
+  templates as MCP prompts, and the crate version as the reported server
+  version. Over `--http`, 2026-07-28 clients are served statelessly and
+  older clients each get a session, so a client disconnecting no longer
+  stops the daemon, and requests from browsers (`Origin` header) are
+  refused.
+- **Fuzz leak oracle.** All eight fuzz targets now plant a canary secret in a
+  matched field of an always-valid document built around the fuzzer bytes and
+  crash if the canary survives into the output — fuzzing now exercises the
+  never-leak invariant, not just "doesn't panic". A committed seed corpus
+  (`fuzz/seeds/`) bootstraps coverage, the CI corpus persists across nightly
+  runs via a cache, and the nightly per-target budget rose from 30 s to 5 min.
+- **Per-app discovered overlay.** `--app` runs now write discovered values to
+  a per-app overlay file, `<app>/discovered.yaml`, instead of appending them
+  to the bundle's `secrets.yaml`. Bundle files are never machine-mutated: the
+  staleness check stays meaningful, `apps update` can refresh them cleanly,
+  and real discovered values can no longer land in a shareable rules file.
+  The overlay is loaded as an additional pattern source on later runs, so
+  cross-run replacement consistency is unchanged. `apps update` migrates
+  discovered literals an older version wrote into `secrets.yaml` to the
+  overlay before restoring the shipped bundle bytes.
+
+### Fixed
+
+- **Private keys leaked by default.** The built-in rule matched only the
+  `-----BEGIN RSA PRIVATE KEY-----` line, so the base64 body passed through,
+  and `ENCRYPTED`, PGP, DSA and bare PKCS#8 headers were not matched at all.
+  The new `private_key` rules redact the whole body of any `BEGIN … PRIVATE
+  KEY` block — raw or `\n`-escaped inside JSON/env strings, flattened onto
+  one line, with `Proc-Type`/`DEK-Info`/PGP armor headers, or truncated
+  before its `END` line — and PuTTY `Private-Lines:` sections. The BEGIN/END
+  lines are kept, so the output still says what kind of key was there.
+- **Built-in detector fixes now reach existing installs.** Plain runs read the
+  balanced patterns from the default secrets file, which is written once on
+  first run, so detector improvements never applied to an existing install.
+  The private-key and gitleaks rules are now a code-side pack loaded next to
+  that file (and under every `--app` run); `--no-baseline` turns them off.
+- **A secret inside another rule's context is no longer skipped.** When two
+  matches overlapped, the scanner kept one and dropped the other even if the
+  kept rule replaces only its capture group — so a `-H "Authorization: Bearer
+  …"` token inside a multi-line `curl … -u user:pass` match leaked. Matches
+  dropped in the first pass are now re-admitted when the bytes they replace
+  don't overlap anything already being replaced. Precedence between rules
+  that compete for the same bytes is unchanged, and ties between equal
+  matches now go deterministically to the earlier rule.
+- **Capture-group context could be split from its secret at a chunk
+  boundary.** When the commit point fell between a capture rule's context
+  (`linkedinToken = '`) and its secret, the context was emitted and the
+  secret carried into a window where the rule could no longer match it,
+  so it leaked. The commit point now never splits any match.
+- **Multi-branch regexes redact the branch that matched.** When capture
+  group 1 sits in an alternative a match did not take
+  (`key=(\w+)|token:(\w+)`), the first capture group that matched something
+  is replaced instead of the whole match — gitleaks' rule, so its
+  multi-branch patterns port unchanged.
+
+- **GitLab path-entity extraction fails closed.** A workhorse `uri`, puma
+  `path` or gitlab-shell `original_command` value whose shape the extractor
+  did not recognise was passed through verbatim, leaking group/project/user
+  names that whole-value replacement used to scrub. Unrecognised paths now
+  fall back to the rule's whole-value replacement, and the extractor covers
+  more shapes: smart-HTTP clone URLs (`/ns/proj.git/info/refs`), `.git`-less
+  SSH clones (`git-upload-pack 'ns/proj'`), `%2F`-encoded API IDs
+  (`/api/v4/projects/ns%2Fproj`), bare and legacy namespace routes, groups
+  named like Linux root directories, projects named like route keywords, and
+  identity query keys (`?username=`) at any length. Protocol values such as
+  `?service=git-upload-pack` are no longer mapped as tokens.
+- **Discovered hostnames are rewritten inside hyphenated names.** Hostname
+  literals treated `-` as part of the word, so `gitlab01-sidekiq-0`,
+  `backup-gitlab01.tar` and similar kept the hostname.
+- **The MAC/IPv6 hex-run guard no longer skips real addresses.** It now
+  requires a complete 2–4 digit hex group beyond the separator, so an address
+  next to an ordinary word (`nic-aa-bb-cc-dd-ee-ff`, `eth0-52:54:…`) is
+  redacted again while fingerprints and timestamps are still left alone.
+- **Password prompts work with piped input again.** The no-terminal guidance
+  check looked at stdin, but the prompt reads the controlling terminal, so
+  `kubectl logs … | scour-secrets -d` failed instead of prompting.
+- **The output-filename warning no longer repeats the filename**, which is
+  the very value it warns about, and only fires on a word-bounded match.
+- **`--strip-values` fails closed instead of silently keeping every value.**
+  The delimiter now defaults per input (`:` for YAML/JSON files or
+  `-f yaml`/`json`/`jsonl` stdin, `=` otherwise), and a non-empty input in
+  which the delimiter never occurs aborts the run rather than writing the
+  input back out with all values intact. `--strip-delimiter` still overrides.
+- **Inert secrets entries now warn instead of vanishing.** A `regex`/`literal`
+  entry whose `pattern` is empty — the typical result of a misspelled field
+  such as `value:` instead of `pattern:`, which serde ignores — now produces a
+  per-entry warning (fatal under `--strict`) instead of being silently skipped.
+- **`--deterministic` without a password source now fails with guidance.**
+  When stdin is not a terminal and no `--password-file` /
+  `SCOUR_SECRETS_PASSWORD` is available, the error names those sources and
+  what the password keys ("deterministic key" vs "secrets decryption")
+  instead of surfacing rpassword's raw "Device not configured" OS error. The
+  `-d` help text now documents the password requirement.
+- **`cargo test --no-default-features` builds and passes again.** Tests and
+  benches using feature-gated modules or optional deps (`tar`, `flate2`,
+  `zip`, `csv`, `quick-xml`) are now gated on `archive`/`structured`, the
+  processor-registry test asserts xml/csv only when `structured` is enabled,
+  and CI's feature matrix compiles all targets per combination
+  (`clippy --all-targets`) and runs the core-library suite.
+
+- **Literal patterns longer than the chunk overlap no longer leak at chunk
+  boundaries.** The scanner's documented contract — "overlap should be ≥ the
+  longest expected match" — was never enforced, so an occurrence of a long
+  literal (e.g. a discovered multi-KiB value against the default 4 KiB
+  overlap) that straddled a chunk boundary was partially committed to the
+  output unreplaced. The scanner now knows every literal's length at
+  construction and grows the effective overlap (and chunk, if needed) to
+  cover the longest one, capped at 16 MiB to bound peak memory (a warning
+  is logged past the cap — length only, never content). Found within
+  seconds by the new fuzz leak oracle.
+- **Reachable panic in multi-wildcard allowlist globs.** A glob with two or
+  more `*` (e.g. `x*a*x`) matched against a value shorter than its prefix and
+  suffix combined sliced an inverted range and panicked. The overlap guard
+  the single-`*` branch already had now applies to the multi-wildcard path.
+- **Entropy pass fails closed on store errors.** When the mapping store hit
+  its capacity limit, a detected high-entropy token was emitted verbatim and
+  still counted as replaced. `entropy_scan_bytes` now returns a `Result` and
+  propagates the error, so the run fails instead of leaking (breaking change
+  for library callers of `entropy_scan_bytes`).
+- **`--app` names are validated on the sanitize path.** `--app ../../../x`
+  (also settable via `app:` in a repo-local `.scour-secrets.yaml`) could load
+  rules from — and write the discovered overlay to — an arbitrary directory.
+  App names are now restricted to `[A-Za-z0-9_-]` (validated at argument
+  time, and in the MCP server) as `apps update` already did.
+- **Deterministic processor auto-detect.** When a profile's named processor
+  declined the content, the fallback scanned processors in `HashMap` order —
+  random per process, so the chosen processor (and output) could differ run
+  to run. The registry now keeps processors in registration order.
+- **Depth-bounded JSON span editing.** The span-edit path (the CLI's
+  preferred JSON path) had no recursion guard, so deeply nested input
+  (`[[[[…`) aborted the process with a stack overflow. It now enforces the
+  same 128-level limit as the tree-walk path and returns an error.
+- **`Debug` output no longer prints secret material.** `ScanPattern` (for
+  literal patterns), `SecretEntry`, and the mapping store's key wrapper now
+  redact pattern/value text in their `Debug` output — `{:?}` in consumer
+  logging or failing-test output can no longer dump literal secrets.
+- **Invalid span edits fail instead of being skipped.** An overlapping or
+  out-of-range edit emitted by a processor bug was silently dropped, leaving
+  that match unredacted in the output. `apply_edits` now errors; strict mode
+  fails the run and non-strict runs fall back to the literal pass + scanner.
+- **Multi-app runs warn when discoveries have no write-back target.**
+  `--app a,b` without `--secrets-file`/`--handoff-file` silently dropped all
+  values discovered by the structured pass; it now prints a warning pointing
+  at `--handoff-file`.
+
 ## [0.20.0] - 2026-07-14
 
 ### Fixed

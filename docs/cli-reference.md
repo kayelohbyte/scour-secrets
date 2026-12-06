@@ -33,6 +33,8 @@ Path resolution:
 
 List fields (`app`, `allow`, `exclude_path`, `include_path`, `context_keywords`) merge **additively** across all layers. Scalar fields use last-wins replacement.
 
+A missing file is skipped. A file that exists but cannot be read or parsed (bad YAML, or a value of the wrong type) stops the run with exit code `1` and an error naming the file; set `SCOUR_SECRETS_NO_SETTINGS=1` or `SCOUR_SECRETS_NO_CONFIG=1` to skip it while you fix it.
+
 For the full `settings.yaml` key reference and an annotated example, see the [Settings file](#settings-file) section under `scour-secrets install-hook`. For `.scour-secrets.yaml`, see [Project config (`.scour-secrets.yaml`)](#project-config-sanitizeyaml). For the custom apps directory, see [`scour-secrets apps`](#sanitize-apps).
 
 ### Environment variables
@@ -41,12 +43,13 @@ For the full `settings.yaml` key reference and an annotated example, see the [Se
 |----------|--------|
 | `XDG_CONFIG_HOME` | Overrides `~/.config` for the config dir base (Unix/macOS). |
 | `SCOUR_SECRETS_APPS_DIR` | Overrides the apps directory (default: `<config-dir>/apps/`). |
-| `SCOUR_SECRETS_CONFIG` | Explicit path to a project config file; overrides the cwd-walk. |
+| `SCOUR_SECRETS_CONFIG` | Explicit path to a project config file; overrides the cwd-walk. A path that is not a file is an error. |
 | `SCOUR_SECRETS_NO_CONFIG=1` | Skip project `.scour-secrets.yaml` loading entirely. |
 | `SCOUR_SECRETS_NO_SETTINGS=1` | Skip global `settings.yaml` loading entirely. |
 | `SCOUR_SECRETS_LOG` | Default log level when `--log-level` is not passed (`off`, `error`, `warn`, `info`, `debug`, `trace`). |
 | `SCOUR_SECRETS_PASSWORD` | Decryption password for encrypted secrets files (non-interactive alternative to `-p` / `--password-file`). |
-| `SCOUR_SECRETS_LLM_ENDPOINT` / `SCOUR_SECRETS_LLM_MODEL` / `SCOUR_SECRETS_LLM_KEY` | Defaults for `--llm-endpoint` / `--llm-model` / `--llm-key`. |
+| `SCOUR_SECRETS_LLM_ENDPOINT` / `SCOUR_SECRETS_LLM_MODEL` | Defaults for `--llm-endpoint` / `--llm-model`. |
+| `SCOUR_SECRETS_LLM_KEY` | API key for `--llm-endpoint` when `--llm-key-file` is not given. |
 | `SCOUR_SECRETS_SKIP=1` | Inside an installed git hook, bypass scanning for one commit or push. |
 
 `SCOUR_SECRETS_SECRETS_DIR` is **MCP-only** — it configures the MCP server's per-namespace secret store, not the CLI. See [docs/mcp.md](mcp.md).
@@ -66,7 +69,7 @@ scour-secrets install-hook [OPTIONS]
 scour-secrets apps
 scour-secrets apps update [<NAME>...|--all] [--yes]
 scour-secrets apps dir
-scour-secrets allow-test --allow <PATTERN>... [VALUE]...
+scour-secrets test-allow --allow <PATTERN>... [VALUE]...
 scour-secrets template [PRESET]
 scour-secrets encrypt [OPTIONS] <INPUT> <OUTPUT>
 scour-secrets decrypt [OPTIONS] <INPUT> <OUTPUT>
@@ -140,10 +143,10 @@ Each app bundle includes:
 
 Refresh local copies of built-in bundles from the binary.
 
-The first `--app <name>` run materializes the built-in bundle into the apps directory; from then on those files *are* the app — you edit them in place, and the structured handoff appends discovered literals to the app's `secrets.yaml`. After upgrading scour-secrets, a run whose local `profile.yaml` differs from the shipped bundle prints a one-line warning; this command brings the copy back in sync:
+The first `--app <name>` run materializes the built-in bundle into the apps directory; from then on those files *are* the app — you can edit them in place. The structured handoff writes discovered literals to a per-app overlay, `<app>/discovered.yaml`, never into the bundle's `secrets.yaml` or `profile.yaml` (so real discovered values can't land in a shareable rules file, and the bundle files stay comparable to what the binary ships). The overlay is loaded as an additional pattern source on later runs. After upgrading scour-secrets, a run whose local bundle files differ from the shipped ones prints a one-line warning; this command brings the copy back in sync:
 
-- `profile.yaml` is **replaced** with the shipped version (local customizations are overwritten).
-- `secrets.yaml` is **union-updated**: shipped entries missing locally are appended; locally added entries — including discovered literals — are preserved. (Entries you deleted from the shipped set reappear.)
+- `profile.yaml` and `secrets.yaml` are **replaced** with the shipped versions (local customizations are overwritten).
+- `discovered.yaml` is untouched — discovered literals survive the update. Discovered literals that an older version wrote into `secrets.yaml` are migrated into the overlay first.
 
 ```
 scour-secrets apps update [<NAME>...|--all] [--yes]
@@ -208,7 +211,7 @@ scour-secrets init-hook [OPTIONS]
 | Flag | Description |
 |------|-------------|
 | `--hook <pre-commit\|pre-push>` | Git hook to install (default: `pre-commit`). |
-| `--mode <scan\|sanitize>` | `scan` (default) blocks the commit if secrets are found. `scour-secrets` rewrites staged files in place. |
+| `--mode <scan\|sanitize>` | `scan` (default) blocks the commit if secrets are found. `sanitize` rewrites staged files in place. |
 | `--global` | Install the hook globally for all repositories on this machine. |
 | `-f, --force` | Overwrite existing settings file and hook without prompting. |
 | `--dry-run` | Print what would be created without writing any files. |
@@ -247,25 +250,32 @@ scour-secrets scan [OPTIONS] [INPUT]...
 |------|-------------|
 | `[INPUT]...` | Files, directories, or archives to scan. Omit to read from stdin. |
 | `-s, --secrets-file <FILE>` | Secrets file to match against. |
-| `--encrypted-secrets` | Secrets file is AES-256-GCM encrypted. |
+| `--encrypted-secrets` | Secrets file is AES-256-GCM encrypted. Automatic when it ends in `.enc`. |
 | `-p, --password` | Prompt for decryption password interactively. |
 | `-P, --password-file <FILE>` | Read decryption password from a file (0600/0400 only). |
 | `--app <APPS>` | App bundle(s) to load. Comma-separated. Repeatable. |
 | `--allow <PATTERN>` | Allow values through unchanged. Repeatable. Supports exact strings, `*` glob wildcards, and `regex:<pattern>` for full regex matching. |
 | `--profile <FILE>` | Field-level profile for structured files. Requires `--secrets-file`. |
 | `--hidden` | Walk hidden files and directories. |
+| `-f, --format <FMT>` | Force the input format for stdin and for inputs that aren't otherwise typeable. Same values as the default mode. |
+| `--no-baseline` | Skip the built-in baseline detectors. See the default mode. |
+| `--include-binary` | Scan entries that appear to be binary data (default: skip). |
+| `--force-text` | Skip structured processors; scan every byte with the streaming scanner only. |
 | `--exclude-path <GLOB>` | Exclude paths by glob pattern during directory walks. Repeatable. |
 | `--include-path <GLOB>` | Only scan files matching this glob pattern during directory walks. Repeatable. When both `--include-path` and `--exclude-path` match a file, exclusion wins. No effect on explicitly named file arguments. |
 | `-r, --report [PATH]` | Write a match report to PATH (or stderr if omitted). |
 | `--report-format <FMT>` | Format for `--report` output: `json` (default), `sarif`, or `html`. |
 | `--entropy-threshold <THRESHOLD>` | Enable Shannon entropy detection for high-entropy tokens (bits/char, e.g. `4.5`). Off by default. Prints an entropy calibration histogram to stderr (counts only — no token values). |
-| `--findings` | Write per-file findings as NDJSON to stdout instead of human-readable log. One JSON object per file plus a summary line. Implies `--progress off`. |
+| `--findings [PATH]` | Write per-file findings as NDJSON to PATH, or to stdout when PATH is omitted or `-`. One JSON object per file plus a summary line. Writing to stdout implies `--progress off`. Put inputs before a bare `--findings`, or write `--findings=-`, so an input is not read as the path. |
 | `--threads <N>` | Worker thread count (default: auto). |
 | `--log-format <FMT>` | `human` (default) or `json`. |
+| `--log-level <LEVEL>` | `off`, `error`, `warn` (default), `info`, `debug`, or `trace`. Beats `SCOUR_SECRETS_LOG`. |
+| `--progress <MODE>` | Progress display mode: `auto` (default), `on`, or `off`. |
+| `--quiet` | Suppress the post-run summary and all decorative stderr output. |
 
 **Exit codes:** `0` = clean, `2` = matches found, `1` = error.
 
-**`--findings` flag:** writes per-file findings as NDJSON to stdout instead of human-readable log output. Each line is a self-contained JSON object — one per file, plus a summary line. Implies `--no-progress`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools.
+**`--findings [PATH]` flag:** writes per-file findings as NDJSON to PATH, or to stdout when PATH is omitted or `-`. Each line is a self-contained JSON object — one per file, plus a summary line. Writing to stdout implies `--progress off`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools.
 
 ```
 {"type":"file","file":"server.log","matches":3,"clean":false,"patterns":{"aws_access_key":2,"github_pat":1},"bytes_processed":4096}
@@ -299,7 +309,7 @@ scour-secrets test-pattern [OPTIONS] [VALUE]...
 
 | Flag | Description |
 |------|-------------|
-| `-P, --pattern <REGEX>` | Inline regex to test. Repeatable. |
+| `-e, --pattern <REGEX>` | Inline regex to test. Repeatable. |
 | `-s, --secrets-file <FILE>` | Test all patterns from this file. |
 | `--app <APPS>` | Test patterns from app bundle(s). |
 | `[VALUE]...` | Example strings to test. Omit to read from stdin (one per line). |
@@ -363,7 +373,7 @@ Example:
 
 ### `scour-secrets install-hook`
 
-Install a git hook that scans staged files for secrets before each commit (or push). The default secrets file is created automatically on the first plain `scour-secrets` run — no prior setup required. The installed script is plain POSIX sh — no external dependencies beyond `scour-secrets` itself. If `scour-secrets` is not in PATH the hook silently passes so teammates who haven't installed the tool are unaffected.
+Install a git hook that scans for secrets before each commit (or push). The pre-commit hook scans the staged content of every added, copied, modified, renamed or type-changed file — what the commit will contain, not the working tree. The pre-push hook scans every commit being pushed as committed, so a secret added in one commit and removed in a later one still blocks the push; for a merge it scans what differs from every parent. Symlinks are scanned as their target path, never followed. A relative `-s` path resolves against the repository root, and the repository's `.scour-secrets.yaml` applies. The default secrets file is created automatically on the first plain `scour-secrets` run — no prior setup required. The installed script is plain POSIX sh — no external dependencies beyond `scour-secrets` itself. If `scour-secrets` is not in PATH the hook silently passes so teammates who haven't installed the tool are unaffected.
 
 **Windows note:** The hook script uses POSIX sh syntax and requires [Git for Windows](https://git-scm.com/download/win) (which bundles Git Bash). It will not execute under cmd.exe or PowerShell directly. Git for Windows is the standard git installation on Windows and executes hooks via its bundled shell automatically.
 
@@ -374,8 +384,8 @@ scour-secrets install-hook [OPTIONS]
 | Flag | Description |
 |------|-------------|
 | `--hook <pre-commit\|pre-push>` | Git hook to install (default: `pre-commit`). |
-| `--mode <scan\|sanitize>` | `scan` (default) blocks the commit if secrets are found without modifying anything. `scour-secrets` rewrites staged files in place and re-stages them — committed content will differ from what you typed. |
-| `--app <NAMES>` | Comma-separated app bundles to load in addition to the default secrets file (e.g. `gitlab,kubernetes`). |
+| `--mode <scan\|sanitize>` | `scan` (default) blocks the commit if secrets are found without modifying anything; a scan that fails (for example on a staged file it cannot read) blocks it too. `sanitize` rewrites staged files in place (`--in-place`) and re-stages them — committed content will differ from what you typed, and the whole working-tree file is re-staged, including changes you had not staged. |
+| `--app <APPS>` | App bundles to load in addition to the default secrets file. Comma-separated (e.g. `gitlab,kubernetes`). Repeatable. |
 | `-s, --secrets <FILE>` | Path to a custom secrets file to bake into the hook (overrides the auto-loaded default). |
 | `--global` | Install globally for all repositories via `~/.config/git/hooks/` (or the value of `git config --global core.hooksPath`). |
 | `-f, --force` | Overwrite an existing hook without prompting. |
@@ -419,19 +429,19 @@ Created by `scour-secrets init-hook`. Provides persistent defaults for CLI flags
 | `app` | list of strings | `[]` | App bundles to load on every run. Equivalent to passing `--app` each time. |
 | `allow` | list of strings | `[]` | Values to pass through unchanged. Supports exact strings, `*` glob wildcards, and `regex:<pattern>`. Merged with `--allow` on the CLI. |
 | `fail_on_match` | bool | `false` | Exit with code 2 when any match is found. Equivalent to `--fail-on-match`. |
-| `strict` | bool | `false` | Abort on the first error instead of skipping and continuing. Equivalent to `--strict`. |
+| `strict` | bool | `false` | Abort on the first error instead of skipping and continuing; a JSON/YAML/TOML/env file that does not parse is an error even without a profile. Equivalent to `--strict`. |
 | `deterministic` | bool | `false` | HMAC-deterministic replacements on every run. Equivalent to `--deterministic`; still requires a password at run time (`SCOUR_SECRETS_PASSWORD`, `--password-file`, or `-p`). |
-| `no_structured_handoff` | bool | `false` | Suppress the Phase 1 → Phase 2 value handoff (discovered field values are not seeded into the scanner). Equivalent to `--no-structured-handoff`. |
-| `no_field_signal` | bool | `false` | Disable the field-name entropy heuristic. When active, key names matching sensitive keywords (`password`, `secret`, `token`, …) are flagged by their value's Shannon entropy even without an explicit `FieldRule`. Default thresholds: 3.0 bits/char for strong keywords, 3.5 for ambiguous ones. Equivalent to `--no-field-signal`. |
+| `no_write_back` | bool | `false` | Do not write discovered field values back to the secrets file or the discovered-values overlay. Equivalent to `--no-write-back`. |
+| `no_field_signal` | bool | `false` | Disable the field-name entropy heuristic. When active, key names matching sensitive keywords (`password`, `secret`, `token`, …) are flagged by their value's Shannon entropy even without an explicit `FieldRule`, in profile-matched files and in JSON/YAML/TOML/env files with no profile. Default thresholds: 3.0 bits/char for strong keywords, 3.5 for ambiguous ones. Equivalent to `--no-field-signal`. |
 | `threads` | integer | auto | Worker thread count. Omit or set to `null` for auto-detect. Equivalent to `--threads`. |
 | `log_format` | string | `"human"` | Log output format: `"human"` or `"json"` for SIEM ingestion. Equivalent to `--log-format`. |
 | `log_level` | string | `"warn"` | Log verbosity: `"off"`, `"error"`, `"warn"`, `"info"`, `"debug"`, or `"trace"`. Overridden by the `SCOUR_SECRETS_LOG` env var. Equivalent to `--log-level`. |
-| `no_progress` | bool | `false` | Disable progress output. Equivalent to `--no-progress`. |
+| `no_progress` | bool | `false` | Disable progress output. Equivalent to `--progress off`. |
 | `secrets_file` | string | _(none)_ | **Project config only** — ignored in `settings.yaml`. Secrets file path, relative to the config file. Equivalent to `-s`/`--secrets-file`. |
 | `encrypted_secrets` | bool | `false` | **Project config only** — ignored in `settings.yaml`. Treat `secrets_file` as AES-256-GCM encrypted. Equivalent to `--encrypted-secrets`. |
 | `profile` | string | _(none)_ | **Project config only** — ignored in `settings.yaml`. File-type profile path, relative to the config file. Equivalent to `--profile`. |
 | `seed_salt_file` | string | _(none)_ | **Project config only** — ignored in `settings.yaml`. Deterministic seed-salt file, relative to the config file. Equivalent to `--seed-salt-file`. |
-| `handoff_file` | string | _(none)_ | **Project config only** — ignored in `settings.yaml`. Plaintext overlay receiving discovered-value write-back instead of the secrets file, relative to the config file. Equivalent to `--handoff-file`. |
+| `discovered_file` | string | _(none)_ | **Project config only** — ignored in `settings.yaml`. Plaintext overlay receiving discovered-value write-back instead of the secrets file, relative to the config file. Equivalent to `--discovered-file`. |
 | `exclude_path` | list of strings | `[]` | Glob patterns excluded from directory walks. Equivalent to `--exclude-path`. |
 | `include_path` | list of strings | `[]` | Glob patterns that restrict directory walks. Equivalent to `--include-path`. |
 | `force_text` | bool | `false` | Bypass structured processors, streaming scanner only. Equivalent to `--force-text`. |
@@ -474,8 +484,8 @@ Created by `scour-secrets init-hook`. Provides persistent defaults for CLI flags
 # Abort on the first error instead of skipping (--strict).
 # strict: false
 
-# Suppress the structured-to-scanner value handoff (--no-structured-handoff).
-# no_structured_handoff: false
+# Do not write discovered field values back for later runs (--no-write-back).
+# no_write_back: false
 
 # Disable the field-name entropy heuristic (--no-field-signal).
 # no_field_signal: false
@@ -490,7 +500,7 @@ Created by `scour-secrets init-hook`. Provides persistent defaults for CLI flags
 # Override with SCOUR_SECRETS_LOG env var.
 # log_level: warn
 
-# Disable progress output (--no-progress).
+# Disable progress output (same as --progress off).
 # no_progress: false
 ```
 
@@ -538,9 +548,9 @@ secrets_file: patterns.yaml
 # seed_salt_file: .seed-salt
 
 # Local plaintext overlay that receives discovered-value write-back instead of
-# secrets_file, keeping the committed secrets file immutable (--handoff-file).
+# secrets_file, keeping the committed secrets file immutable (--discovered-file).
 # Add it to .gitignore — it accumulates real secret values.
-# handoff_file: .scour-secrets.local.yaml
+# discovered_file: .scour-secrets.local.yaml
 
 # Exit 2 when any match is found (--fail-on-match).
 # fail_on_match: false
@@ -572,11 +582,11 @@ To share one configuration across a team — same detection rules, same field pr
 ```
 <repo>/
   .scour-secrets.yaml         # committed: app, allow, profile, secrets_file,
-                              #            deterministic, seed_salt_file, handoff_file
+                              #            deterministic, seed_salt_file, discovered_file
   .seed-salt                  # committed: any stable content; it is a salt, not a secret key
   sanitize.profile.yaml       # committed: field rules contain no secret material
   patterns.yaml               # committed: regex/entropy/allow rules — stays immutable
-                              #            because handoff_file takes the write-back
+                              #            because discovered_file takes the write-back
   .scour-secrets.local.yaml   # GITIGNORED: per-user overlay of discovered values
 ```
 
@@ -584,14 +594,14 @@ To share one configuration across a team — same detection rules, same field pr
 # .scour-secrets.yaml
 profile: sanitize.profile.yaml
 secrets_file: patterns.yaml
-handoff_file: .scour-secrets.local.yaml
+discovered_file: .scour-secrets.local.yaml
 deterministic: true
 seed_salt_file: .seed-salt
 ```
 
 Each member supplies the shared password via `SCOUR_SECRETS_PASSWORD` or `--password-file` (a file outside the repo); with the same password and the committed salt, every machine produces byte-identical sanitized output for the same input.
 
-`handoff_file` is what makes committing `patterns.yaml` safe: discovered field values — real secret values — are written to the local overlay instead of the shared file, and the overlay is loaded on later runs so those values keep being redacted. Add the overlay to `.gitignore`. Without a handoff file, either set `no_structured_handoff: true` (rules stay pattern-only and stable, at the cost of discovery persistence) or use an encrypted secrets file (`encrypted_secrets: true`), accepting that the binary file re-encrypts on every discovery and does not merge across branches.
+`discovered_file` is what makes committing `patterns.yaml` safe: discovered field values — real secret values — are written to the local overlay instead of the shared file, and the overlay is loaded on later runs so those values keep being redacted. Add the overlay to `.gitignore`. Without a handoff file, either set `no_write_back: true` (rules stay pattern-only and stable, at the cost of discovery persistence) or use an encrypted secrets file (`encrypted_secrets: true`), accepting that the binary file re-encrypts on every discovery and does not merge across branches.
 
 One caveat: deterministic replacements are `HMAC(key, value)` with a key derived from the shared password and salt. Anyone holding both can confirm whether a guessed value appears in sanitized output. That is inherent to deterministic mode; treat the password with the same care as the data it protects, and use random (default) mode when output leaves the team boundary.
 
@@ -600,12 +610,12 @@ Set `SCOUR_SECRETS_NO_CONFIG=1` to disable project config entirely (useful in CI
 
 The installed script responds to `SCOUR_SECRETS_SKIP=1 git commit ...` for a one-time override without using `--no-verify` (which would bypass all hooks). The hook detects husky (`.husky/` directory) and writes to the appropriate location. For lefthook and the pre-commit framework it prints instructions for manual integration.
 
-### `scour-secrets allow-test`
+### `scour-secrets test-allow`
 
 Test which values match your allowlist patterns before committing to a full sanitization run.
 
 ```
-scour-secrets allow-test --allow <PATTERN>... [VALUE]...
+scour-secrets test-allow --allow <PATTERN>... [VALUE]...
 ```
 
 | Flag / Argument | Description |
@@ -619,7 +629,7 @@ Each value is printed with `✓` (matched — would pass through unchanged) or `
 
 ```bash
 # Test a glob pattern against specific values:
-scour-secrets allow-test --allow '*.internal' db.internal github.com staging.db.internal
+scour-secrets test-allow --allow '*.internal' db.internal github.com staging.db.internal
 
 # ✓  db.internal                               → *.internal
 # ✗  github.com                                (no match)
@@ -628,17 +638,17 @@ scour-secrets allow-test --allow '*.internal' db.internal github.com staging.db.
 # 2/3 values allowed
 
 # Test multiple patterns at once:
-scour-secrets allow-test \
+scour-secrets test-allow \
   --allow localhost \
   --allow '*.internal' \
   --allow '192.168.1.*' \
   db.internal 192.168.1.5 8.8.8.8
 
 # Feed values from a file (one per line):
-cut -f3 server.log | sort -u | scour-secrets allow-test --allow '*.internal' --allow localhost
+cut -f3 server.log | sort -u | scour-secrets test-allow --allow '*.internal' --allow localhost
 
 # Machine-readable output for scripting:
-scour-secrets allow-test --allow '*.internal' db.internal github.com --json
+scour-secrets test-allow --allow '*.internal' db.internal github.com --json
 ```
 
 JSON output shape:
@@ -659,14 +669,14 @@ Generate a starter secrets-template YAML file for a given use case. The preset
 argument is positional (not a flag).
 
 ```
-scour-secrets template [PRESET] [-o FILE] [--overwrite]
+scour-secrets template [PRESET] [-o FILE] [-f]
 ```
 
 | Flag / Argument | Description |
 |-----------------|-------------|
 | `[PRESET]` | Which template to generate. Default: `balanced`. |
 | `-o, --output <FILE>` | Output path. Default: `secrets.template.<preset>.yaml`. |
-| `--overwrite` | Overwrite the output file if it already exists. |
+| `-f, --force` | Overwrite the output file if it already exists. |
 | `-h, --help` | Print help. |
 
 **Presets:**
@@ -691,11 +701,28 @@ scour-secrets template
 scour-secrets template aggressive
 
 # Balanced to a custom path, overwrite if present:
-scour-secrets template balanced -o my-secrets.yaml --overwrite
+scour-secrets template balanced -o my-secrets.yaml --force
 
 # Kubernetes preset:
 scour-secrets template k8s -o k8s-secrets.yaml
 ```
+
+### `scour-secrets mcp`
+
+Run the MCP (Model Context Protocol) server. Built in by default (cargo
+feature `mcp`).
+
+```
+scour-secrets mcp [--http [PORT]]
+```
+
+| Flag | Description |
+|------|-------------|
+| `--http [PORT]` | Serve Streamable HTTP on `127.0.0.1:PORT` (default `6277`) instead of stdio. Requires `SCOUR_SECRETS_MCP_HTTP_TOKEN`; clients send `Authorization: Bearer <token>`. |
+| `-h, --help` | Print help. |
+
+Tools, prompts and the environment variables the server reads are described
+in [mcp.md](mcp.md).
 
 ### Default Mode — Sanitize
 
@@ -704,36 +731,37 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 | Flag / Argument | Short | Description |
 |-----------------|-------|-------------|
 | `[INPUT]...` | | One or more paths to sanitize. Any mix of plain files, structured files, and archives is accepted. Omit to read from stdin; use `-` to include stdin alongside file paths. `-` may appear at most once. |
-| `-o, --output <FILE>` | `-o` | Output path. For a **single input stream** this is the output file path. For **multiple inputs** this is treated as an output directory (created automatically if absent); output files are written there instead. |}
+| `-o, --output <FILE>` | `-o` | Output path. For a **single input stream** this is the output file path. For **multiple inputs** this is treated as an output directory (created automatically if absent); output files are written there instead. |
+| `--in-place` | | Rewrite each input file with its sanitized version. Each write is atomic and keeps the file's permissions; directory inputs are rewritten file by file. Cannot be combined with `--output`, `--dry-run` or stdin input. Symlinks are skipped with a warning. The sanitize-mode git hook uses it. |
 | `-s, --secrets-file <FILE>` | `-s` | Path to a secrets file. Plaintext (`.json`, `.yaml`, `.toml`) is loaded directly by default. Use `--encrypted-secrets` to decrypt an AES-256-GCM encrypted file. |
 | `-p, --password` | `-p` | Trigger an interactive password prompt (masked input, never echoed). Requires `--encrypted-secrets`. Providing this flag without `--encrypted-secrets` is an error. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
 | `-P, --password-file <FILE>` | `-P` | Read the decryption password from a file. Requires `--encrypted-secrets`. The file must have permissions `0600` or `0400` (owner-only). Trailing newline is stripped. |
-| `--encrypted-secrets` | | Treat the secrets file as AES-256-GCM encrypted and decrypt it before loading. Requires a password via `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`. Without this flag the file is loaded as plaintext. Providing any password input without this flag is an error. |
-| `-f, --format <FMT>` | `-f` | Force input format for stdin and for inputs that aren't otherwise typeable (e.g. an extensionless file). A file whose own extension already maps to a structured format keeps that format, so this never forces an accompanying `.yaml`/`.csv`/… file to be misparsed as the stdin format. Values: `text`, `json`, `jsonl`, `yaml`, `yml`, `xml`, `csv`, `tsv`, `key-value`, `toml`, `env`, `ini`, `log`. Required for structured processing when reading from stdin. |
+| `--encrypted-secrets` | | Treat the secrets file as AES-256-GCM encrypted and decrypt it before loading. Requires a password via `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`. A secrets file whose name ends in `.enc` is decrypted without this flag; any other file is loaded as plaintext unless the flag is given. Providing a password input when the file is neither flagged nor named `.enc` is an error. |
+| `-f, --format <FMT>` | `-f` | Force input format for stdin and for inputs that aren't otherwise typeable (e.g. an extensionless file). A file whose own extension already maps to a structured format keeps that format, so this never forces an accompanying `.yaml`/`.csv`/… file to be misparsed as the stdin format. Values: `text`, `json`, `jsonl` (or `ndjson`), `yaml` (or `yml`), `xml`, `csv`, `tsv`, `key-value`, `toml`, `env`, `ini`, `log`; any other value is rejected when the command line is parsed. Required for structured processing when reading from stdin. |
 | `-n, --dry-run` | `-n` | Scan and report matches without writing output. |
 | `--fail-on-match` | | Exit with code 2 if any matches are found. |
 | `-r, --report [PATH]` | `-r` | Write a JSON report to `PATH` (or stderr if no path given). Use `--report -` to write the report to stdout. The report includes: `metadata` (tool version, flags), `summary` (totals, `duration_ms`, `pattern_counts`), and a `files` array with per-file `matches`, `replacements`, byte counts, `pattern_counts`, and `method`. `pattern_counts` maps each pattern `label` to its scanner hit count; it is empty (`{}`) when all matches came from the structured-processor pass or when patterns have no label. |
 | `--max-match-locations <N>` | | Maximum number of match locations recorded per file in the `--report` output (default: `500`; `0` disables location recording). Each location holds the 1-based line number, 0-based byte offset, and pattern label of a scanner match — positions refer to the input file, never the matched value itself. When the cap is hit, `truncated: true` is set on the file's `match_locations` object. Lower it to keep reports small on very noisy files. |
-| `--strict` | | Abort on the first error instead of skipping and continuing. |
+| `--strict` | | Abort on the first error instead of skipping and continuing. A JSON, YAML, TOML or env file that does not parse is an error, with or without a profile. |
 | `-d, --deterministic` | `-d` | Use HMAC-deterministic replacements (reproducible across runs with the same password **and** seed salt). Requires a password via `SCOUR_SECRETS_PASSWORD`, `--password-file`, or `-p`. The seed salt is unique per install by default (generated at `<config_dir>/seed-salt`, mode `0600`); see `--seed-salt-file`. Can also be enabled with `deterministic: true` in `settings.yaml` or `.scour-secrets.yaml`. |
 | `--seed-salt-file <PATH>` | | File whose contents (any length; SHA-256-normalized) are used as the deterministic seed salt. Overrides the per-install salt and the `SCOUR_SECRETS_SEED_SALT` env var. Share this file (or the env var) across machines to reproduce identical deterministic output for a team. Can also be set with `seed_salt_file:` in `.scour-secrets.yaml` (relative to that file). Note: 0.16.0 switched the seed KDF to Argon2id, so output is not comparable to pre-0.16.0 runs even with the same salt. |
 | `--randomize-length` | | Draw each replacement's length from a per-category band instead of preserving the original's length, so the output no longer leaks how long the secret was. Output stays type-valid (a number stays digits, an email stays an email, a path keeps its extension) and preserved substrings (email domain, file extension, ARN/Azure segments) are unchanged. Canonical-shape categories (UUID, MAC, IPv4/6, container ID, Windows SID, JWT) keep their natural length. Composes with `--deterministic`. See SECURITY.md §4. |
-| `--no-structured-handoff` | | Suppress the structured-to-scanner value handoff. By default, when a profile is active (`--profile` or `--app` with a profile) and `--secrets-file` is provided, values discovered in typed fields are appended to that file as `kind: literal` entries so the scanner pass can catch those same values in logs, comments, and unstructured text. The write-back preserves the file's on-disk form: an **encrypted** secrets file is decrypted, merged, and re-encrypted with the same password (never downgraded to plaintext), and JSON/YAML/TOML plaintext files keep their own format; the file is written with `0600` permissions. Disabling this weakens coverage — the scanner will no longer see values that were only found by the structured pass. |
-| `--handoff-file <PATH>` | | Redirect the discovered-value write-back to this **plaintext** file instead of the secrets file, and load it as an additional pattern source when it exists. The secrets file is then never modified — useful when it is shared and committed to a repository (see [Team setup](#team-setup)); gitignore the handoff file. Values the secrets file already records as `kind: literal` are not duplicated into it. With `--app`, the local app copy also stops receiving write-back. Can be set with `handoff_file:` in `.scour-secrets.yaml` (relative to that file). An encrypted file at this path is an error, never silently overwritten. |
+| `--no-write-back` | | Do not write discovered field values back for later runs. Within a run they are still redacted everywhere. By default, when a profile is active (`--profile` or `--app` with a profile) and `--secrets-file` is provided, values discovered in typed fields are appended to that file as `kind: literal` entries so the scanner pass can catch those same values in logs, comments, and unstructured text. The write-back preserves the file's on-disk form: an **encrypted** secrets file is decrypted, merged, and re-encrypted with the same password (never downgraded to plaintext), and JSON/YAML/TOML plaintext files keep their own format; the file is written with `0600` permissions. Disabling this weakens coverage on later runs — they will no longer see values that only the structured pass found. |
+| `--discovered-file <PATH>` | | Redirect the discovered-value write-back to this **plaintext** file instead of the secrets file, and load it as an additional pattern source when it exists. The secrets file is then never modified — useful when it is shared and committed to a repository (see [Team setup](#team-setup)); gitignore the handoff file. Values the secrets file already records as `kind: literal` are not duplicated into it. With `--app`, an explicit `--discovered-file` takes precedence over the app's default write-back target (the `<app>/discovered.yaml` overlay); the bundle's own `secrets.yaml` is never machine-mutated either way. Can be set with `discovered_file:` in `.scour-secrets.yaml` (relative to that file). An encrypted file at this path is an error, never silently overwritten. |
 | `--include-binary` | | Process entries that appear to be binary data (default: skip). |
 | `--threads <N>` | | Number of worker threads. When multiple input files are given, files are processed in parallel up to this limit. For a single archive input, entries are sanitized in parallel using the same budget. Defaults to the number of logical CPUs. Capped to available parallelism. |
 | `--max-archive-depth <N>` | | Maximum nesting depth for recursive archive processing (default: `5`, max: `10`). Each nesting level may buffer up to 256 MiB. Advanced flag — hidden from `--help` but works at runtime. |
-| `--profile <FILE>` | | Path to a file-type profile (JSON or YAML). Enables structured field-level sanitization for matched files. **Requires `--secrets-file` or `--handoff-file`** — without one, discovered field values have nowhere to go and Phase 2 runs blind, producing incomplete sanitization. The secrets file may be empty on the first run; discovered literals are appended to it automatically (see `--no-structured-handoff`) so subsequent runs catch those values everywhere. See [Structured Processing](structured-processing.md). |
+| `--profile <FILE>` | | Path to a file-type profile (JSON or YAML). Enables structured field-level sanitization for matched files. **Requires `--secrets-file` or `--discovered-file`** — without one, discovered field values have nowhere to go and Phase 2 runs blind, producing incomplete sanitization. The secrets file may be empty on the first run; discovered literals are appended to it automatically (see `--no-write-back`) so subsequent runs catch those values everywhere. See [Structured Processing](structured-processing.md). |
 | `--app <APPS>` | | Load built-in secrets patterns and structured field profiles for one or more applications. Comma-separated app names (e.g. `--app gitlab` or `--app gitlab,nginx`). Additive with `--secrets-file` and `--profile`. Run `scour-secrets apps` to list available app names. |
-| `--no-baseline` | | Skip the built-in baseline detectors (emails, IPs, UUIDs, home paths, common token formats, and their companion allow-patterns). The baseline loads for plain runs (no `-s`, `--app`, or `--profile`) and is layered under **every** `--app` run as a floor beneath the bundle's patterns; an explicit `-s` without `--app` already runs without it. Pass this for app-only precision when the bundle's patterns alone should decide what is replaced. |
+| `--no-baseline` | | Skip the built-in baseline detectors (emails, IPs, UUIDs, home paths, common token formats, private-key blocks, the imported gitleaks rules, and their companion allow-patterns). The baseline loads for plain runs (no `-s`, `--app`, or `--profile`) and is layered under **every** `--app` run as a floor beneath the bundle's patterns; an explicit `-s` without `--app` already runs without it. On plain runs the balanced patterns come from the default secrets file, while the private-key and gitleaks packs always come from the binary, so detector fixes apply without regenerating that file. Pass this for app-only precision when the bundle's patterns alone should decide what is replaced. |
 | `--allow <PATTERN>` | | Allow a specific value through unchanged (repeatable). Matched values are not replaced and not recorded in the mapping store — they will pass through in every file processed in the same run. Supports exact strings and `*` glob patterns. Matching is **case-insensitive** by default (patterns and values are lowercased before comparison). Examples: `--allow localhost`, `--allow "*.internal"`, `--allow "192.168.1.*"`. Allowlist entries can also be placed in the secrets file as `kind: allow` entries. |
-| `--quick <PATTERN>` | | Add one-off literal or regex patterns for the current run without touching any secrets file. Comma-separated; prefix individual values with `regex:` to enable regex matching (bare values are treated as literals). Repeatable — `--quick a --quick b` accumulates. Example: `--quick "tok-abc123,regex:sk-[A-Za-z0-9]{40}"`. Replacements use the `auth_token` shape regardless of value type. |
+| `--extra-pattern <PATTERN>` | | Add one-off literal or regex patterns for the current run without touching any secrets file. Comma-separated; prefix individual values with `regex:` to enable regex matching (bare values are treated as literals). Repeatable — `--extra-pattern a --extra-pattern b` accumulates. Every comma splits, so a literal that contains a comma belongs in a secrets file. Each pattern is reported as `extra-pattern:<position>` (1-based), never by its text. Example: `--extra-pattern "tok-abc123,regex:sk-[A-Za-z0-9]{40}"`. Replacements use the `auth_token` shape regardless of value type. |
 | `--only <PATTERN>` | | Keep only archive entries whose full path matches `PATTERN`. Must follow the archive path it applies to. Multiple `--only` flags accumulate. Combined with `--exclude`: `--only` narrows first, then `--exclude` removes. Only affects archive inputs; ignored for plain files. |
 | `--exclude <PATTERN>` | | Remove archive entries whose full path matches `PATTERN`. Must follow the archive path it applies to. Multiple `--exclude` flags accumulate. |
 | `--log-format <FMT>` | | Log output format: `human` (default) or `json`. |
+| `--log-level <LEVEL>` | | Log level: `off`, `error`, `warn` (default), `info`, `debug`, or `trace`. |
 | `--progress <MODE>` | | Progress display mode: `auto`, `on`, or `off`. Default: `auto`. |
 | `--quiet` | | Suppress the post-run redaction summary and all decorative stderr output. Implies `--progress off`. Use in scripts or pipelines where only the exit code matters. |
-| `--no-progress` | | Deprecated. Use `--progress off` instead. Hidden from `--help`. |
 | `--extract-context` | | After sanitizing, scan the output for error/warning/failure keywords and embed matching lines with surrounding context in the JSON report. Each file entry in `files[]` gets its own `log_context` object. Requires `--report`. Has no effect without `--report`. For stdout paths larger than 256 MiB the flag is silently skipped (use file output and the two-pass reader path instead). |
 | `--context-lines <N>` | | Lines of context to capture before and after each keyword match when `--extract-context` is set. Default: `10`. |
 | `--context-keywords <KEYWORDS>` | | Comma-separated list of keywords to scan for when `--extract-context` is set. Merged with the built-in defaults (`error`, `failure`, `warning`, `warn`, `fatal`, `exception`, `critical`) unless `--context-keywords-replace` is also passed. Example: `--context-keywords timeout,oomkilled,backoff`. |
@@ -747,18 +775,18 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 | `--include-path <GLOB>` | | Only process files matching these glob patterns during directory walks (repeatable). Patterns use the same rules as `--exclude-path`: matched against the relative path first, then the bare filename when no `/` is present. A trailing `/` includes the entire subtree. When both `--include-path` and `--exclude-path` match a file, exclusion wins. Has no effect on explicitly named file arguments or archive entries. Example: `--include-path "**/*.log" --include-path "**/*.conf"`. |
 | `--force-text` | | Bypass all structured processors (JSON, YAML, XML, TOML, etc.) and run only the streaming scanner on every file. Use when you want a guarantee that every byte is pattern-scanned regardless of file type. |
 | `--strip-values` | | Strip all values from structured output, emitting only keys and structure. Useful for generating a profile template from a real config file without exposing any values. Bypasses the sanitization pipeline — no secrets file is required. |
-| `--strip-delimiter <DELIM>` | | Delimiter string used to split key/value lines when `--strip-values` is set. Default: `=`. Use `--strip-delimiter :` for YAML-style or nginx-style config files. Requires `--strip-values`. |
+| `--strip-delimiter <DELIM>` | | Delimiter string used to split key/value lines when `--strip-values` is set. Defaults per input: `:` for YAML/JSON inputs (`.yaml`/`.yml`/`.json`/`.jsonl`, or `-f yaml`/`json`/`jsonl` on stdin), `=` otherwise. Use `--strip-delimiter :` for nginx-style config files. The run aborts if the delimiter never occurs in a non-empty input — stripping nothing would emit every value unchanged. Requires `--strip-values`. |
 | `--strip-comment-prefix <PREFIX>` | | Line prefix that marks a comment when `--strip-values` is set. Comment lines are preserved verbatim. Default: `#`. Use `--strip-comment-prefix //` for C-style or nginx-style comment lines. Requires `--strip-values`. |
 | `--llm [TEMPLATE]` | | Format the sanitized output as an LLM-ready prompt. Without `--llm-endpoint` the prompt is written to stdout; with `--llm-endpoint` it is sent to the API and the response is streamed to stdout. `TEMPLATE` selects the instruction set: `troubleshoot` (default — incident triage: root cause, event sequence, remediation), `review-config` (configuration review: misconfigurations and best practices), `review-security` (security posture: auth, network exposure, TLS, CVEs, hardcoded secrets), or a path to a custom template file. All built-in templates include a preamble explaining the sanitization model and instructing the LLM to ask clarifying questions rather than guessing at redacted values. Template text uses [caveman compression](https://github.com/wilpel/caveman-compression) to minimise instruction tokens (~45% reduction vs. natural prose) while preserving all semantic content. Combine with `--extract-context` to include notable log events. **Two modes:** without `--output` (inline mode) sanitized content is embedded directly in `<content>` blocks; with `--output` (reference mode) sanitized files are written to disk and the prompt lists their absolute paths — useful for large file sets or agentic LLMs that can read files with their own tools. The prompt is always written to stdout; `--report` still writes its JSON file normally. |
 | `--llm-endpoint <URL>` | | Send the `--llm` prompt to an OpenAI-compatible HTTP endpoint instead of printing to stdout. Requires `--llm`. The response is streamed to stdout. Local model example: `http://localhost:11434/v1` (Ollama). Cloud example: `https://api.openai.com/v1`. Set via `SCOUR_SECRETS_LLM_ENDPOINT`. |
 | `--llm-model <MODEL>` | | Model name to pass to `--llm-endpoint` (e.g. `phi4-mini`, `gpt-4o`, `llama3`). Required when the endpoint does not infer a model from the path. Set via `SCOUR_SECRETS_LLM_MODEL`. Requires `--llm-endpoint`. |
-| `--llm-key <KEY>` | | API key for `--llm-endpoint`. Prefer the `SCOUR_SECRETS_LLM_KEY` environment variable — passing the value on the command line exposes it in process listings. Local models (Ollama, LM Studio) accept any non-empty value. |
+| `--llm-key-file <FILE>` | | Read the API key for `--llm-endpoint` from FILE (one line; must be `0600` or `0400` on Unix). Without it the key comes from `SCOUR_SECRETS_LLM_KEY`. There is no flag that takes the key itself: argv shows up in process listings. Local models (Ollama, LM Studio) accept any key and need neither. |
 | `-h, --help` | `-h` | Print help. |
 | `-V, --version` | `-V` | Print version. |
 
 > **Advanced / hidden flags:** `--chunk-size <BYTES>`, `--max-mappings <N>`, `--max-structured-size <BYTES>`, and `--progress-interval-ms <MS>` are performance-tuning flags that still work at runtime but are hidden from `--help`. `--max-archive-depth <N>` is also hidden from `--help` but widely useful (see table row above). Use these only when the defaults are insufficient for your workload.
 
-Log level is controlled via the `SCOUR_SECRETS_LOG` environment variable (e.g. `SCOUR_SECRETS_LOG=debug`).
+The log level comes from `--log-level` when given, then the `SCOUR_SECRETS_LOG` environment variable (e.g. `SCOUR_SECRETS_LOG=debug`), then the settings-file `log_level`, then `warn`.
 
 #### Archive Entry Filtering (`--only` / `--exclude`)
 
@@ -1169,8 +1197,7 @@ scour-secrets server.log -s patterns.yaml --report /tmp/report.json --extract-co
 # Send prompt directly to a local Ollama model and stream the response:
 scour-secrets server.log -s patterns.yaml --llm troubleshoot \
   --llm-endpoint http://localhost:11434/v1 \
-  --llm-model phi4-mini \
-  --llm-key any-value
+  --llm-model phi4-mini
 
 # Send to OpenAI (key from environment variable — preferred):
 export SCOUR_SECRETS_LLM_KEY=sk-...
@@ -1178,9 +1205,9 @@ scour-secrets server.log -s patterns.yaml --llm review-security \
   --llm-endpoint https://api.openai.com/v1 \
   --llm-model gpt-4o
 
-# Use --quick for one-off patterns without a secrets file:
-scour-secrets deploy.log --quick "tok-abc123,regex:sk-[A-Za-z0-9]{40}"
-scour-secrets app.log --quick "regex:AKIA[A-Z0-9]{16}" --quick "my-literal-secret"
+# Use --extra-pattern for one-off patterns without a secrets file:
+scour-secrets deploy.log --extra-pattern "tok-abc123,regex:sk-[A-Za-z0-9]{40}"
+scour-secrets app.log --extra-pattern "regex:AKIA[A-Z0-9]{16}" --extra-pattern "my-literal-secret"
 
 # Shannon entropy detection for unrecognized high-entropy tokens:
 scour-secrets server.log -s patterns.yaml --entropy-threshold 4.5
@@ -1214,8 +1241,8 @@ scour-secrets encrypt [OPTIONS] <INPUT> <OUTPUT>
 |-----------------|-------------|
 | `<INPUT>` | Path to plaintext secrets file (`.json`, `.yaml`, `.yml`, `.toml`). |
 | `<OUTPUT>` | Path for encrypted output file (`.enc`). |
-| `--password` | Prompt interactively for the encryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
-| `--password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
+| `-p, --password` | Prompt interactively for the encryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
+| `-P, --password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
 | `--secrets-format <FMT>` | Force input format: `json`, `yaml`, or `toml` (default: auto-detect from extension). |
 | `--validate` | Parse plaintext before encrypting and report errors (default). |
 | `--no-validate` | Skip pre-encryption validation. |
@@ -1233,8 +1260,8 @@ scour-secrets decrypt [OPTIONS] <INPUT> <OUTPUT>
 |-----------------|-------------|
 | `<INPUT>` | Path to encrypted secrets file (`.enc`). |
 | `<OUTPUT>` | Path for decrypted plaintext output. |
-| `--password` | Prompt interactively for the decryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
-| `--password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
+| `-p, --password` | Prompt interactively for the decryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
+| `-P, --password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
 | `--secrets-format <FMT>` | Validate decrypted content as this format (`json`, `yaml`, `toml`). If omitted, raw bytes are written. |
 | `-h, --help` | Print help. |
 
@@ -1393,7 +1420,7 @@ SCOUR_SECRETS_PASSWORD=secret scour-secrets server.log \
 
 ```bash
 # Committed to the repo — see the Team setup section for the full layout:
-#   .scour-secrets.yaml   profile, secrets_file, handoff_file,
+#   .scour-secrets.yaml   profile, secrets_file, discovered_file,
 #                         deterministic: true, seed_salt_file: .seed-salt
 #   .seed-salt, sanitize.profile.yaml, patterns.yaml
 # Gitignored: .scour-secrets.local.yaml (per-user discovered-value overlay)
@@ -1414,10 +1441,10 @@ scour-secrets support-bundle.tar.gz
 # patterns.yaml stays byte-identical (safe to keep committed); "hunter2"
 # discovered by the profile pass is appended to the overlay instead:
 scour-secrets config.yaml --profile fields.yaml \
-  -s patterns.yaml --handoff-file .scour-secrets.local.yaml
+  -s patterns.yaml --discovered-file .scour-secrets.local.yaml
 
 # The overlay is loaded on later runs, so the log run still redacts it:
-scour-secrets server.log -s patterns.yaml --handoff-file .scour-secrets.local.yaml
+scour-secrets server.log -s patterns.yaml --discovered-file .scour-secrets.local.yaml
 ```
 
 **Deterministic mode (same seed → same replacements every run):**

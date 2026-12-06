@@ -1,0 +1,7 @@
+db:
+  secret: "hunter2"
+  api_key: abc123
+list:
+  - name: x
+    secret: "y"
+# comment

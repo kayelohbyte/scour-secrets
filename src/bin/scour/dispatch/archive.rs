@@ -42,8 +42,11 @@ impl FileProcessor<'_> {
                 Arc::clone(fp.store),
                 fp.profiles.to_vec(),
             )
+            .with_fallback_profiles(fp.fallback_profiles.to_vec())
             .with_max_depth(cli.max_archive_depth)
             .with_force_text(cli.force_text)
+            .with_strict(cli.strict)
+            .with_max_structured_size(cli.max_structured_size)
             .with_filter(filter)
             .with_entropy_configs(fp.entropy_configs.to_vec());
 
@@ -228,6 +231,25 @@ impl FileProcessor<'_> {
             }
             print_archive_stats(output_path, &stats);
 
+            // The output filename is derived from the input filename, which
+            // for gitlabsos tarballs embeds the machine hostname. Entry paths
+            // inside the archive are scrubbed; the outer filename is the
+            // user's to rename, so warn when it still contains a value that
+            // was redacted inside. Neither the value nor the filename is
+            // repeated in the warning — log output is often attached to
+            // tickets, and the filename is exactly what carries the value.
+            if let Some(name) = output_path.file_name().and_then(|n| n.to_str()) {
+                let leaked = fp
+                    .store
+                    .iter_since(scour_secrets::store::StoreSnapshot::start())
+                    .any(|(_, original, _)| contains_bounded(name, original.as_str()));
+                if leaked {
+                    warn!(
+                        "the output archive's filename contains a value that was redacted inside the archive — rename the file before sharing it"
+                    );
+                }
+            }
+
             if filter_active && stats.files_processed == 0 && stats.entries_filtered > 0 {
                 warn!(
                     archive = %input.display(),
@@ -238,5 +260,35 @@ impl FileProcessor<'_> {
 
             Ok(stats.files_processed > 0)
         })
+    }
+}
+
+/// Whether `haystack` contains `needle` (≥ 4 bytes) at alphanumeric
+/// boundaries — a store value inside a filename such as
+/// `gitlabsos.prod-db-01_2026…`, not a short value that happens to occur
+/// inside a longer word.
+fn contains_bounded(haystack: &str, needle: &str) -> bool {
+    if needle.len() < 4 {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    haystack.match_indices(needle).any(|(start, m)| {
+        let end = start + m.len();
+        let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let after_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        before_ok && after_ok
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_bounded;
+
+    #[test]
+    fn filename_leak_check_is_word_bounded() {
+        let name = "gitlabsos.prod-db-01_20261201-144506.tar.gz";
+        assert!(contains_bounded(name, "prod-db-01"));
+        assert!(!contains_bounded(name, "abso"), "inside a longer word");
+        assert!(!contains_bounded(name, "db"), "below the length floor");
     }
 }

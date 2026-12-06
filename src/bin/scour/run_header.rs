@@ -9,7 +9,7 @@ pub(crate) struct CliConfigSnapshot {
     allow: Vec<String>,
     strict: bool,
     fail_on_match: bool,
-    no_structured_handoff: bool,
+    no_write_back: bool,
     deterministic: bool,
     dry_run: bool,
 }
@@ -23,7 +23,7 @@ impl CliConfigSnapshot {
             allow: cli.allow.clone(),
             strict: cli.strict,
             fail_on_match: cli.fail_on_match,
-            no_structured_handoff: cli.no_structured_handoff,
+            no_write_back: cli.no_write_back,
             deterministic: cli.deterministic,
             dry_run: cli.dry_run,
         }
@@ -50,7 +50,7 @@ pub(crate) fn print_run_header(cli: &Cli, snap: &CliConfigSnapshot, json_logs: b
             eprintln!("  secrets:  {}{}", p.display(), ann);
         }
         // App bundles carry their own patterns even without a secrets file
-        // (multi-app mode, --no-structured-handoff); saying "built-in
+        // (multi-app mode, --no-write-back); saying "built-in
         // patterns only" here misreads as the app patterns not loading.
         None if !cli.app.is_empty() => {
             eprintln!("  secrets:  (no file — app + built-in patterns)");
@@ -110,11 +110,11 @@ pub(crate) fn print_run_header(cli: &Cli, snap: &CliConfigSnapshot, json_logs: b
             "--fail-on-match".into()
         });
     }
-    if cli.no_structured_handoff {
-        flags.push(if !snap.no_structured_handoff {
-            "--no-structured-handoff  [config]".into()
+    if cli.no_write_back {
+        flags.push(if !snap.no_write_back {
+            "--no-write-back  [config]".into()
         } else {
-            "--no-structured-handoff".into()
+            "--no-write-back".into()
         });
     }
     if cli.deterministic {

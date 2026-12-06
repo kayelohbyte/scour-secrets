@@ -7,39 +7,39 @@ use tracing::{info, warn};
 
 use scour_secrets::ArchiveFormat;
 
-use crate::apps::{builtin_app_names, user_apps_dir, BUILTIN_APPS};
-use crate::cli_args::Cli;
+use crate::apps::{builtin_app_names, user_apps_dir, validate_app_name, BUILTIN_APPS};
+use crate::cli_args::{Cli, LogFormat, LogLevel};
 use crate::scanner_builder::build_scan_config;
 
-/// All format names accepted by `--format`. Must stay in sync with the
-/// format-parsing logic in `ProcessorRegistry`.
-pub(crate) const VALID_FORMATS: &[&str] = &[
-    "text",
-    "json",
-    "jsonl",
-    "ndjson",
-    "yaml",
-    "yml",
-    "xml",
-    "csv",
-    "tsv",
-    "key-value",
-    "toml",
-    "env",
-    "ini",
-    "log",
-];
+/// Whether a secrets file is treated as encrypted without
+/// `--encrypted-secrets`: its extension is `.enc` (any case), the suffix
+/// `scour-secrets encrypt` output uses.
+pub(crate) fn secrets_file_looks_encrypted(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("enc"))
+}
 
-/// Initialise the `tracing` subscriber based on the `--log-format` flag.
-pub(crate) fn init_logging(log_format: &str, log_level: &str) {
+/// Initialise the `tracing` subscriber.
+///
+/// Level precedence: `flag_level` (an explicit `--log-level`), then the
+/// `SCOUR_SECRETS_LOG` environment variable, then `fallback` (a settings-file
+/// `log_level`, or the default).
+pub(crate) fn init_logging(
+    log_format: LogFormat,
+    flag_level: Option<LogLevel>,
+    fallback: LogLevel,
+) {
     use tracing_subscriber::fmt;
     use tracing_subscriber::EnvFilter;
 
-    let filter =
-        EnvFilter::try_from_env("SCOUR_SECRETS_LOG").unwrap_or_else(|_| EnvFilter::new(log_level));
+    let filter = match flag_level {
+        Some(level) => EnvFilter::new(level.as_str()),
+        None => EnvFilter::try_from_env("SCOUR_SECRETS_LOG")
+            .unwrap_or_else(|_| EnvFilter::new(fallback.as_str())),
+    };
 
     match log_format {
-        "json" => {
+        LogFormat::Json => {
             let _ = fmt()
                 .json()
                 .with_env_filter(filter)
@@ -47,7 +47,7 @@ pub(crate) fn init_logging(log_format: &str, log_level: &str) {
                 .with_writer(io::stderr)
                 .try_init();
         }
-        _ => {
+        LogFormat::Human => {
             let _ = fmt()
                 .compact()
                 .with_env_filter(filter)
@@ -105,23 +105,6 @@ pub(crate) fn file_inputs(cli: &Cli) -> Vec<&PathBuf> {
 }
 
 /// Map the `--format` value to extension-like string for structured processor lookup.
-pub(crate) fn format_to_ext(fmt: &str) -> Option<&str> {
-    match fmt {
-        "json" => Some("json"),
-        "jsonl" | "ndjson" => Some("jsonl"),
-        "yaml" | "yml" => Some("yaml"),
-        "xml" => Some("xml"),
-        "csv" => Some("csv"),
-        "tsv" => Some("tsv"),
-        "key-value" | "key_value" | "kv" => Some("conf"),
-        "toml" => Some("toml"),
-        "env" => Some("env"),
-        "ini" => Some("ini"),
-        "log" => Some("log"),
-        _ => None,
-    }
-}
-
 /// Returns `true` if `filename` should be processed by a structured processor
 /// rather than the streaming scanner.  Checks both the extension and `.env`-style
 /// dot-prefixed names.
@@ -143,11 +126,9 @@ pub(crate) fn is_structured_filename(filename: &str) -> bool {
             | "env"
             | "properties"
             | "toml"
-    ) || filename
-        .rsplit('/')
-        .next()
-        .unwrap_or(filename)
-        .starts_with(".env")
+    ) || std::path::Path::new(filename)
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(".env"))
 }
 
 /// Derive a default output path for archive files.
@@ -173,7 +154,7 @@ pub(crate) fn default_archive_output(input: &Path, fmt: ArchiveFormat) -> PathBu
     input.with_file_name(format!("{base}.sanitized.{ext}"))
 }
 
-fn default_plain_output(input: &Path) -> PathBuf {
+pub(crate) fn default_plain_output(input: &Path) -> PathBuf {
     let name = input
         .file_name()
         .and_then(|n| n.to_str())
@@ -198,7 +179,7 @@ fn split_name_for_suffix(name: &str) -> (String, String) {
     (name.to_string(), String::new())
 }
 
-fn uniquify_output_path(path: PathBuf, used: &mut HashSet<PathBuf>) -> PathBuf {
+pub(crate) fn uniquify_output_path(path: PathBuf, used: &mut HashSet<PathBuf>) -> PathBuf {
     if !path.exists() && !used.contains(&path) {
         used.insert(path.clone());
         return path;
@@ -394,7 +375,8 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
         return Err("stdin marker '-' can be specified at most once".into());
     }
 
-    let has_piped_stdin = explicit_stdin_count == 0 && stdin_is_pipe();
+    // --in-place never reads stdin, even when it is a pipe (git hooks).
+    let has_piped_stdin = explicit_stdin_count == 0 && !cli.in_place && stdin_is_pipe();
 
     if cli.input.is_empty() {
         return Ok(vec![InputTarget::Stdin {
@@ -404,8 +386,8 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
 
     let (ignore_patterns, ignore_root): (Vec<String>, PathBuf) = {
         let mut patterns: Vec<String> = Vec::new();
-        let root = if let Some(ref cfg_path) = find_project_config() {
-            let (pc, cfg_dir) = load_project_config(cfg_path);
+        let root = if let Some(ref cfg_path) = find_project_config()? {
+            let (pc, cfg_dir) = load_project_config(cfg_path)?;
             patterns.extend(pc.exclude_path);
             cfg_dir
         } else {
@@ -451,7 +433,7 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
             }
             let excluded = before - files.len();
             info!(dir = %input.display(), files = files.len(), excluded, "expanding directory input");
-            if cli.effective_log_format() != "json" {
+            if cli.effective_log_format() != LogFormat::Json {
                 if excluded > 0 {
                     eprintln!(
                         "  {} files in {} ({} excluded)",
@@ -485,7 +467,7 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
     let mut used_outputs = HashSet::new();
     let mut units = Vec::new();
 
-    let output_dir: Option<PathBuf> = if multi_input {
+    let output_dir: Option<PathBuf> = if multi_input && !cli.in_place {
         if let Some(path) = &cli.output {
             if path.exists() && !path.is_dir() {
                 return Err(format!(
@@ -507,7 +489,20 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
     };
 
     for ei in expanded {
-        let planned_out = if let Some(ref root) = ei.dir_root {
+        // Rewriting a symlink in place would replace the link with a regular
+        // file and leave the file it points to untouched. Its own content is
+        // only the target path.
+        if cli.in_place && fs::symlink_metadata(&ei.path).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            warn!(
+                path = %ei.path.display(),
+                "--in-place skips a symlink; sanitize the file it points to instead"
+            );
+            continue;
+        }
+        let planned_out = if cli.in_place {
+            ei.path.clone()
+        } else if let Some(ref root) = ei.dir_root {
             let rel = ei.path.strip_prefix(root).unwrap_or(&ei.path);
             if let Some(out_root) = &cli.output {
                 let dest = out_root.join(rel);
@@ -704,6 +699,9 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
     if explicit_stdin_count > 1 {
         return Err("stdin marker '-' can be specified at most once".into());
     }
+    if cli.in_place && has_stdin_input(cli) {
+        return Err("--in-place rewrites input files; it cannot read stdin".into());
+    }
 
     for input in file_inputs(cli) {
         if !input.exists() {
@@ -713,16 +711,6 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
             return Err(format!(
                 "input path is not a file or directory: {}",
                 input.display()
-            ));
-        }
-    }
-
-    if let Some(ref fmt) = cli.format {
-        if !VALID_FORMATS.contains(&fmt.as_str()) {
-            return Err(format!(
-                "invalid --format '{}': must be one of: {}",
-                fmt,
-                VALID_FORMATS.join(", ")
             ));
         }
     }
@@ -758,23 +746,6 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
         return Err("--max-archive-depth must be ≥ 1".into());
     }
 
-    if !matches!(cli.effective_log_format(), "human" | "json") {
-        return Err(format!(
-            "invalid --log-format '{}': must be 'human' or 'json'",
-            cli.effective_log_format()
-        ));
-    }
-
-    if !matches!(
-        cli.effective_log_level(),
-        "off" | "error" | "warn" | "info" | "debug" | "trace"
-    ) {
-        return Err(format!(
-            "invalid --log-level '{}': must be one of off, error, warn, info, debug, trace",
-            cli.effective_log_level()
-        ));
-    }
-
     if cli.progress_interval_ms == 0 {
         return Err("--progress-interval-ms must be greater than 0".into());
     }
@@ -793,6 +764,12 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
     }
 
     for app in &cli.app {
+        // Reject path separators and anything else outside [A-Za-z0-9_-]
+        // before the name is ever joined onto the apps directory: `--app`
+        // (also settable from a repo-local .scour-secrets.yaml) must not be
+        // able to read rules from — or write the discovered-secrets overlay
+        // to — an arbitrary path via `../` traversal.
+        validate_app_name(app)?;
         let is_builtin = BUILTIN_APPS.iter().any(|a| a.name == app.as_str());
         let is_user = user_apps_dir()
             .map(|d| d.join(app).is_dir())
@@ -841,15 +818,21 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
         }
     }
 
-    for (i, p) in cli.quick.iter().enumerate() {
+    for (i, p) in cli.extra_pattern.iter().enumerate() {
         let bare = p.strip_prefix("regex:").unwrap_or(p.as_str());
         if bare.is_empty() {
-            return Err(format!("--quick: pattern at position {i} is empty"));
+            return Err(format!("--extra-pattern: pattern at position {i} is empty"));
         }
     }
 
     if let Some(ref endpoint) = cli.llm_endpoint {
         crate::llm_client::validate_endpoint_scheme(endpoint)?;
+    }
+
+    // Fail before any work if the key file is unusable; the key is read
+    // again (and dropped here) when the prompt is sent.
+    if let Some(ref path) = cli.llm_key_file {
+        crate::crypto::read_secret_file(path, "LLM key file")?;
     }
 
     if cli.llm_endpoint.is_some() && cli.llm_model.is_none() {

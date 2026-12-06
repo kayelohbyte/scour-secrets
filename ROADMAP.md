@@ -1,6 +1,6 @@
 # Roadmap
 
-> Status: **0.17.0** — pre-1.0, API stabilizing. This document is a guide to
+> Status: **0.20.0** — pre-1.0, API stabilizing. This document is a guide to
 > intent, not a commitment; priorities shift with feedback.
 
 ## Where things stand

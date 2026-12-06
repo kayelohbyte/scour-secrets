@@ -62,6 +62,19 @@ Comments, indentation, blank lines, and unmatched fields are preserved exactly. 
 
 ---
 
+## Without a Profile
+
+JSON, YAML, TOML and env files (`.json`, `.yaml`, `.yml`, `.toml`, `.env`, `.env.*`, and stdin read with `-f json|yaml|toml|env`) are parsed even when no profile matches them. The same holds for archive entries. Two things follow:
+
+- **Key-name check.** A value under a key such as `password`, `secret`, `token`, `api_key` or `credential` is replaced when its Shannon entropy reaches the key's threshold (3.0 bits/char for strong keywords, 3.5 for ambiguous ones). Turn this off with `--no-field-signal`.
+- **Strict mode.** With `--strict`, a file that does not parse stops the run (exit 1, nothing written), just as a profile-matched file does. Without `--strict` it warns and is scanned as text.
+
+The streaming scanner still runs over the parsed file, including its `password=…` and `api_key=…` patterns, so secrets inside other values (connection strings, command lines) and in comments are caught as in plain text. Fields under keys ending in `password`, `passwd` or `pwd` (values of 6 bytes or more) and `api_key`, `client_secret`, `secret_access_key` and the other credential names (16 bytes or more) are also replaced whole, even when they contain spaces.
+
+Values found this way apply to their own file only: they are not discovered run-wide. Only a run with a configured profile writes values back to the secrets file, and that write-back saves every value the run mapped, these included. A configured or app-bundle profile that matches a file always takes precedence. `--force-text` skips parsing altogether. Other formats (XML, CSV, INI, `.conf`) are parsed only when a profile matches them.
+
+---
+
 ## How the Two-Pass Pipeline Works
 
 When `--profile` is supplied, every input goes through two passes:
@@ -104,7 +117,7 @@ When mixing stdin, profile-matched files, archives, and plain files in a single 
 **Without `--profile`:**
 
 1. Stdin (immediately, using base scanner)
-2. All file targets in parallel (Phase 2 only)
+2. All file targets in parallel (Phase 2 only; JSON, YAML, TOML and env files are still parsed — see [Without a Profile](#without-a-profile))
 
 **With `--profile`:**
 
@@ -588,7 +601,7 @@ SCOUR_SECRETS_PASSWORD=secret scour-secrets app.log \
   --secrets-file secrets.yaml
 ```
 
-A secrets file (or a `--handoff-file`, see below) is always required when using `--profile`. The file can be empty on the first run — `--deterministic` will create it if it does not yet exist.
+A secrets file (or a `--discovered-file`, see below) is always required when using `--profile`. The file can be empty on the first run — `--deterministic` will create it if it does not yet exist.
 
 The replacement value for any given input is determined solely by the password and the original string — not by the secrets file contents. This means:
 
@@ -605,9 +618,9 @@ SCOUR_SECRETS_PASSWORD=secret scour-secrets log-two.txt --deterministic -s secre
 
 **Treat your secrets file like a schema:** only ever append; removing a pattern breaks coverage for that value in future runs. But be deliberate about *where* discovered values land before you version-control it — the write-back appends real secret values as `kind: literal` entries, so a plaintext secrets file that receives write-back must not be committed as-is.
 
-### Keeping a shared secrets file immutable: `--handoff-file`
+### Keeping a shared secrets file immutable: `--discovered-file`
 
-`--handoff-file` (or `handoff_file:` in `.scour-secrets.yaml`) splits the two roles the secrets file plays: the secrets file stays a read-only pattern source, and discovered values are written to a separate local plaintext overlay instead. The overlay is loaded as an additional pattern source on later runs, so discovery propagation works exactly as before — the shared file just never changes.
+`--discovered-file` (or `discovered_file:` in `.scour-secrets.yaml`) splits the two roles the secrets file plays: the secrets file stays a read-only pattern source, and discovered values are written to a separate local plaintext overlay instead. The overlay is loaded as an additional pattern source on later runs, so discovery propagation works exactly as before — the shared file just never changes.
 
 ```bash
 # patterns.yaml (committed, shared) is never modified; discoveries go to the
@@ -615,13 +628,13 @@ SCOUR_SECRETS_PASSWORD=secret scour-secrets log-two.txt --deterministic -s secre
 SCOUR_SECRETS_PASSWORD=secret scour-secrets config.yaml \
   --profile profile.yaml \
   --secrets-file patterns.yaml \
-  --handoff-file .scour-secrets.local.yaml
+  --discovered-file .scour-secrets.local.yaml
 
 # Later log run: "hunter2" was discovered above, lives in the overlay, and is
 # replaced here with the same value.
 SCOUR_SECRETS_PASSWORD=secret scour-secrets app.log \
   --secrets-file patterns.yaml \
-  --handoff-file .scour-secrets.local.yaml
+  --discovered-file .scour-secrets.local.yaml
 ```
 
 Values the shared file already records as `kind: literal` are never duplicated into the overlay, and an encrypted file at the handoff path is an error — the overlay is always plaintext (written `0600`). See [Team setup](cli-reference.md#team-setup) for the full committed-repo layout.

@@ -45,14 +45,14 @@ jobs:
               - 'deny.toml'
               - 'fuzz/**'
             mcp:
-              - 'mcp/**'
+              - 'tests/mcp_e2e/**'
               - 'src/**'
               - '**/Cargo.toml'
               - '**/Cargo.lock'
               - '.github/workflows/**'
 
   check:
-    name: Check (MSRV 1.86)
+    name: Check (MSRV 1.89)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: changes
@@ -61,7 +61,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: "1.86"
+          toolchain: "1.89"
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --all-targets
 
@@ -74,16 +74,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Prove every feature combination compiles cleanly. Plain `cargo clippy`
-        # (not --all-targets) builds the lib plus any bin whose required-features
-        # are satisfied — so the `scour-secrets` binary is only built for `cli`, and
-        # the integration tests (which use gated types) are not compiled here.
+        # Prove every feature combination compiles cleanly — including tests and
+        # benches (--all-targets), which must gate their use of feature-bound
+        # modules and optional deps.
         features:
           - ""                    # core library only (--no-default-features)
           - "archive"
           - "structured"
           - "archive,structured"
           - "cli"                 # full CLI binary (implies archive + structured)
+          - "mcp"                 # CLI + MCP server (implies cli)
     steps:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -91,7 +91,13 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --no-default-features --features "${{ matrix.features }}" -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features --features "${{ matrix.features }}" -- -D warnings
+      # Run the library's own tests in the core build so feature-gated
+      # fallbacks (e.g. the processor registry without xml/csv) stay
+      # behaviorally correct, not just compilable. Only --lib: the integration
+      # tests run the scour-secrets binary, which needs the cli feature.
+      - if: matrix.features == ''
+        run: cargo test --no-default-features --lib
 
   test:
     name: Test (${{ matrix.os }})
@@ -113,7 +119,7 @@ jobs:
       - run: cargo test --doc
 
   msrv-test:
-    name: Test (MSRV 1.86)
+    name: Test (MSRV 1.89)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: changes
@@ -122,7 +128,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: "1.86"
+          toolchain: "1.89"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo test --doc
@@ -173,13 +179,14 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.3.3
-      # The server shells out to the `scour-secrets` binary; build it first.
       - run: cargo build --release --bin scour-secrets
+      - name: MCP protocol tests
+        run: cargo test --test mcp_server_tests
       - name: Typecheck
-        working-directory: mcp
+        working-directory: tests/mcp_e2e
         run: deno task check
-      - name: Run MCP test suite
-        working-directory: mcp
+      - name: MCP end-to-end suite
+        working-directory: tests/mcp_e2e
         run: deno task test
         env:
           SCOUR_SECRETS_BIN: ${{ github.workspace }}/target/release/scour-secrets
@@ -218,6 +225,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          # Audit what the release binaries ship, `mcp` included.
+          arguments: --all-features
 
   semver:
     name: SemVer API compatibility
@@ -256,7 +266,7 @@ jobs:
   fuzz:
     name: Fuzz targets
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
@@ -271,6 +281,15 @@ jobs:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-${{ runner.os }}-${{ hashFiles('fuzz/Cargo.toml') }}
           restore-keys: cargo-fuzz-${{ runner.os }}-
+      # Persist the generated corpus across nightly runs — without this every
+      # run starts cold and 5 minutes/target never gets past shallow inputs.
+      # The committed fuzz/seeds/<target>/ dirs bootstrap a cold cache.
+      - name: Cache fuzz corpus
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
       - name: Install cargo-fuzz
         if: steps.fuzz-cache.outputs.cache-hit != 'true'
         # cargo-fuzz 0.13.1 depends on rustix 0.36.x which uses rustc-internal
@@ -282,7 +301,10 @@ jobs:
         run: |
           cargo +nightly fuzz list | while IFS= read -r target; do
             echo "Fuzzing $target …"
-            cargo +nightly fuzz run "$target" -- -max_total_time=30
+            mkdir -p fuzz/corpus/"$target"
+            seeds=""
+            [ -d fuzz/seeds/"$target" ] && seeds=fuzz/seeds/"$target"
+            cargo +nightly fuzz run "$target" fuzz/corpus/"$target" $seeds -- -max_total_time=300
           done
 
   fuzz-smoke:
@@ -314,5 +336,8 @@ jobs:
         run: |
           cargo +nightly fuzz list | while IFS= read -r target; do
             echo "Fuzzing $target …"
-            cargo +nightly fuzz run "$target" -- -max_total_time=10
+            mkdir -p fuzz/corpus/"$target"
+            seeds=""
+            [ -d fuzz/seeds/"$target" ] && seeds=fuzz/seeds/"$target"
+            cargo +nightly fuzz run "$target" fuzz/corpus/"$target" $seeds -- -max_total_time=10
           done

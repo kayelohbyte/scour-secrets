@@ -1,6 +1,6 @@
 # Security Model
 
-> **scour-secrets** v0.16.0
+> **scour-secrets** v0.20.0
 
 This document describes the security properties, threat mitigations,
 and operational constraints of the sanitization engine.
@@ -280,14 +280,15 @@ The following threats are outside the tool's design boundary:
 
 ## 9. HTTP Daemon Mode
 
-When `scour-secrets-mcp --http` is used, the server binds to `127.0.0.1` only and
+When `scour-secrets mcp --http` is used, the server binds to `127.0.0.1` only and
 requires a bearer token on every request:
 
 | Property | Value |
 |----------|-------|
 | Bind address | `127.0.0.1` (loopback only — not reachable from the network) |
 | Auth | Bearer token via `SCOUR_SECRETS_MCP_HTTP_TOKEN` (required; server refuses to start without it) |
-| Session model | One active MCP session at a time; daemon exits on clean disconnect so the service manager can restart it |
+| Session model | Protocol 2026-07-28 clients are stateless; each older client gets its own session, and several can connect at once |
+| Browser requests | A request carrying an `Origin` header is refused (`403`) |
 | Token in transit | Plaintext over loopback — acceptable locally; use a TLS reverse proxy for remote deployments |
 | Token storage | Service config file must be mode `0600` (shown in `docs/mcp.md`) |
 
@@ -444,7 +445,7 @@ Two related persistence notes:
 - **Structured handoff** (`--profile`): discovered original values are
   appended to your secrets file as detection patterns — written `0600`,
   re-encrypted when the file is encrypted, originals only (never the
-  replacements, so no mapping exists). Disable with `--no-structured-handoff`.
+  replacements, so no mapping exists). Disable with `--no-write-back`.
 - **Deterministic mode**: anyone holding the password **and** the per-install
   seed salt can confirm guesses against sanitized output (see §4 and §8).
   Treat the salt file like a key file.

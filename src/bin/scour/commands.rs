@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use scour_secrets::secrets::{parse_secrets, SecretsFormat};
@@ -11,7 +11,7 @@ use scour_secrets::{
 
 use crate::apps::load_app_bundle;
 use crate::cli_args::{
-    AllowTestArgs, Cli, ScanArgs, TemplateArgs, TestPatternArgs, DEFAULT_MAX_STRUCTURED_FILE_SIZE,
+    Cli, ScanArgs, TemplateArgs, TestAllowArgs, TestPatternArgs, DEFAULT_MAX_STRUCTURED_FILE_SIZE,
     DEFAULT_PROGRESS_INTERVAL_MS,
 };
 use crate::crypto::{prompt_password, read_password_file};
@@ -24,33 +24,38 @@ use crate::progress::ProgressMode;
 use crate::sanitize::run_sanitize;
 
 pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
-    let pre_resolved_password: Option<Zeroizing<String>> =
-        if args.encrypted_secrets && !args.password {
-            if let Some(ref pf) = args.password_file {
-                Some(read_password_file(pf).map_err(|e| (e, 1))?)
-            } else if let Ok(pw) = std::env::var("SCOUR_SECRETS_PASSWORD") {
-                std::env::remove_var("SCOUR_SECRETS_PASSWORD");
-                eprintln!("info: using password from SCOUR_SECRETS_PASSWORD environment variable");
-                Some(Zeroizing::new(pw))
-            } else {
-                None
-            }
-        } else if args.encrypted_secrets && args.password {
-            Some(prompt_password("secrets file").map_err(|e| (e, 1))?)
+    let encrypted_secrets = args.encrypted_secrets
+        || args
+            .secrets_file
+            .as_deref()
+            .is_some_and(crate::input::secrets_file_looks_encrypted);
+    let pre_resolved_password: Option<Zeroizing<String>> = if encrypted_secrets && !args.password {
+        if let Some(ref pf) = args.password_file {
+            Some(read_password_file(pf).map_err(|e| (e, 1))?)
+        } else if let Ok(pw) = std::env::var("SCOUR_SECRETS_PASSWORD") {
+            std::env::remove_var("SCOUR_SECRETS_PASSWORD");
+            eprintln!("info: using password from SCOUR_SECRETS_PASSWORD environment variable");
+            Some(Zeroizing::new(pw))
         } else {
             None
-        };
+        }
+    } else if encrypted_secrets && args.password {
+        Some(prompt_password("secrets file").map_err(|e| (e, 1))?)
+    } else {
+        None
+    };
 
     let cli = Cli {
         command: None,
         input: args.input.clone(),
         output: None,
+        in_place: false,
         secrets_file: args.secrets_file.clone(),
         profile: args.profile.clone(),
         password: args.password,
         password_file: args.password_file.clone(),
-        encrypted_secrets: args.encrypted_secrets,
-        format: None,
+        encrypted_secrets,
+        format: args.format,
         dry_run: true,
         fail_on_match: true,
         report: args.report.clone(),
@@ -59,29 +64,29 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         deterministic: false,
         seed_salt_file: None,
         randomize_length: false,
-        no_structured_handoff: true,
-        handoff_file: None,
+        no_write_back: true,
+        discovered_file: None,
         no_field_signal: false,
-        no_baseline: false,
-        include_binary: false,
+        no_baseline: args.no_baseline,
+        include_binary: args.include_binary,
         hidden: args.hidden,
         exclude_path: args.exclude_path.clone(),
         include_path: args.include_path.clone(),
-        force_text: false,
+        force_text: args.force_text,
         threads: args.threads,
         chunk_size: 1_048_576,
         max_mappings: 10_000_000,
         max_structured_size: DEFAULT_MAX_STRUCTURED_FILE_SIZE,
         max_archive_depth: DEFAULT_ARCHIVE_DEPTH,
-        log_format: args.log_format.clone(),
-        log_level: args.log_level.clone(),
-        progress: if args.findings || args.no_progress {
+        log_format: args.log_format,
+        log_level: args.log_level,
+        progress: if args.findings.as_deref() == Some(Path::new("-")) {
             Some(ProgressMode::Off)
         } else {
-            None
+            args.progress
         },
         no_progress: false,
-        quiet: false,
+        quiet: args.quiet,
         progress_interval_ms: DEFAULT_PROGRESS_INTERVAL_MS,
         extract_context: false,
         context_lines: DEFAULT_CONTEXT_LINES,
@@ -91,20 +96,16 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         context_case_sensitive: false,
         max_match_locations: 0,
         strip_values: false,
-        strip_delimiter: "=".to_string(),
+        strip_delimiter: None,
         strip_comment_prefix: "#".to_string(),
         llm: None,
         llm_endpoint: None,
         llm_model: None,
-        llm_key: None,
-        quick: vec![],
+        llm_key_file: None,
+        extra_pattern: vec![],
         app: args.app.clone(),
         allow: args.allow.clone(),
-        findings: if args.findings {
-            Some(PathBuf::from("-"))
-        } else {
-            None
-        },
+        findings: args.findings.clone(),
         entropy_threshold: args.entropy_threshold,
     };
 
@@ -227,7 +228,9 @@ pub(crate) fn run_test_pattern(args: &TestPatternArgs) -> Result<(), (String, i3
             let mut hits = Vec::new();
             for cp in &compiled {
                 if let Some(m) = cp.regex.captures(value) {
-                    let (span, partial) = if let Some(g1) = m.get(1) {
+                    // Same span rule as the scanner: group 1, else the first
+                    // capture group that took part in the match.
+                    let (span, partial) = if let Some(g1) = (1..m.len()).find_map(|i| m.get(i)) {
                         (g1, true)
                     } else {
                         (
@@ -354,7 +357,7 @@ pub(crate) fn run_test_pattern(args: &TestPatternArgs) -> Result<(), (String, i3
     }
 }
 
-pub(crate) fn run_allow_test(args: &AllowTestArgs) -> Result<(), (String, i32)> {
+pub(crate) fn run_test_allow(args: &TestAllowArgs) -> Result<(), (String, i32)> {
     use scour_secrets::allowlist::AllowlistMatcher;
 
     let result = AllowlistMatcher::new(args.allow.clone());
@@ -426,7 +429,7 @@ pub(crate) fn run_allow_test(args: &AllowTestArgs) -> Result<(), (String, i32)> 
         };
         match serde_json::to_string_pretty(&out) {
             Ok(json) => println!("{}", json),
-            Err(e) => eprintln!("allow-test: failed to serialize JSON output: {e}"),
+            Err(e) => eprintln!("test-allow: failed to serialize JSON output: {e}"),
         }
     } else {
         for r in &results {
@@ -451,10 +454,10 @@ pub(crate) fn run_template(args: &TemplateArgs) -> Result<(), (String, i32)> {
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("secrets.template.{}.yaml", args.preset)));
 
-    if output_path.exists() && !args.overwrite {
+    if output_path.exists() && !args.force {
         return Err((
             format!(
-                "{} already exists — use --overwrite to replace it",
+                "{} already exists — use --force to replace it",
                 output_path.display()
             ),
             1,
