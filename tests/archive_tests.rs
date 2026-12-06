@@ -141,7 +141,7 @@ fn read_zip(data: &[u8]) -> Vec<(String, String)> {
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).unwrap();
         if !entry.is_dir() {
-            let name = entry.name().to_string();
+            let name = entry.name().unwrap().to_string();
             let mut content = String::new();
             entry.read_to_string(&mut content).unwrap();
             out.push((name, content));

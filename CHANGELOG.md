@@ -175,6 +175,12 @@ These are breaking: the old spellings are gone, with no alias.
 - **Docs: a bare field pattern matches a top-level key only.** The
   structured-processing guide said `password` matched at any depth; use
   `*.password` for that.
+- **zip 2 → 9.** Clears six RustSec advisories against zip 2.6
+  (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545, -0548). They concern
+  extraction APIs that scour-secrets does not call, but the old version
+  failed the dependency audit.
+- **Hooks keep a secrets path that starts at `/` on Windows.** It was
+  treated as relative and prefixed with the repository root.
 - **The git hooks block commits and pushes with secrets again.** The scan
   hooks passed files through `xargs`, which turns the "secrets found" exit
   code 2 into 1 (macOS) or 123 (GNU); the hook only blocked on 2, so every

@@ -1184,7 +1184,7 @@ label = "openai_key"
         let entries = parse_secrets(sample_json().as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     #[test]
@@ -1196,7 +1196,7 @@ label = "openai_key"
         ]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns.len(), 2);
         assert_eq!(patterns[0].min_length, 4);
         assert_eq!(patterns[0].max_length, 8);
@@ -1239,7 +1239,7 @@ label = "openai_key"
         ]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns.len(), 2);
         assert_eq!(patterns[0].min_entropy, Some(3.6));
         // Unset threshold leaves the pattern's default (no entropy gate).
@@ -1251,7 +1251,7 @@ label = "openai_key"
         let json = r#"[{"pattern": "[invalid(", "kind": "regex", "category": "email"}]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(patterns.is_empty());
+        assert_eq!(patterns.len(), 0);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].0, 0);
     }
@@ -1263,7 +1263,7 @@ label = "openai_key"
         let json = r#"[{"value": "hunter2", "kind": "literal", "category": "password"}]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(patterns.is_empty());
+        assert_eq!(patterns.len(), 0);
         assert_eq!(errors.len(), 1);
         assert!(
             errors[0].1.to_string().contains("never match"),
@@ -1282,7 +1282,7 @@ label = "openai_key"
         let json = r#"[{"values": ["hunter2"], "kind": "literal", "category": "password"}]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(patterns.is_empty());
+        assert_eq!(patterns.len(), 0);
         assert_eq!(errors.len(), 1);
         assert!(errors[0].1.to_string().contains("kind: allow"));
         assert!(!errors[0].1.to_string().contains("hunter2"));
@@ -1299,8 +1299,8 @@ label = "openai_key"
         ]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
-        assert!(patterns.is_empty());
-        assert!(errors.is_empty());
+        assert_eq!(patterns.len(), 0);
+        assert_eq!(errors.len(), 0);
     }
 
     // ---- Encrypt / Decrypt round-trip ----
@@ -1418,7 +1418,7 @@ label = "openai_key"
             load_encrypted_secrets(&encrypted, password, Some(SecretsFormat::Json)).unwrap();
 
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns[0].label(), "alice_email");
         assert_eq!(patterns[1].label(), "openai_key");
     }
@@ -1433,7 +1433,7 @@ label = "openai_key"
             load_encrypted_secrets(&encrypted, password, Some(SecretsFormat::Yaml)).unwrap();
 
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     #[test]
@@ -1446,7 +1446,7 @@ label = "openai_key"
             load_encrypted_secrets(&encrypted, password, Some(SecretsFormat::Toml)).unwrap();
 
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     // ---- Plaintext loader ----
@@ -1456,7 +1456,7 @@ label = "openai_key"
         let ((patterns, errors), _allow) =
             load_plaintext_secrets(sample_json().as_bytes(), Some(SecretsFormat::Json)).unwrap();
         assert_eq!(patterns.len(), 2);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
     }
 
     // ---- Serialization round-trip ----
@@ -1611,7 +1611,7 @@ label = "openai_key"
         let loaded = load_secrets_auto(data, None, Some(SecretsFormat::Json), false).unwrap();
         assert!(!loaded.was_encrypted);
         assert_eq!(loaded.patterns.len(), 2);
-        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.warnings.len(), 0);
     }
 
     #[test]
@@ -1621,7 +1621,7 @@ label = "openai_key"
             load_secrets_auto(&encrypted, Some("pw"), Some(SecretsFormat::Json), false).unwrap();
         assert!(loaded.was_encrypted);
         assert_eq!(loaded.patterns.len(), 2);
-        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.warnings.len(), 0);
     }
 
     #[test]
@@ -1798,7 +1798,7 @@ label = "openai_key"
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let (patterns, errors) = entries_to_patterns(&entries);
         assert_eq!(patterns.len(), 1);
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns[0].label(), "literal:custom:secret");
     }
 
@@ -1828,7 +1828,7 @@ label = "openai_key"
             1,
             "only the literal entry should produce a pattern"
         );
-        assert!(errors.is_empty());
+        assert_eq!(errors.len(), 0);
         assert_eq!(patterns[0].label(), "literal:custom:secret");
     }
 
@@ -1849,6 +1849,6 @@ label = "openai_key"
         let json = r#"[{"pattern":"^password$","kind":"field-name"}]"#;
         let entries = parse_secrets(json.as_bytes(), Some(SecretsFormat::Json)).unwrap();
         let allow = extract_allow_patterns(&entries);
-        assert!(allow.is_empty());
+        assert_eq!(allow.len(), 0);
     }
 }

@@ -368,7 +368,7 @@ const SEGMENT_BAND: (usize, usize) = (6, 20);
 /// the same `(bytes, idx)`, so per-value consistency is preserved.
 fn band_pick(bytes: &[u8], idx: usize, lo: usize, hi: usize) -> usize {
     debug_assert!(lo <= hi);
-    debug_assert!(!bytes.is_empty());
+    debug_assert_ne!(bytes.len(), 0);
     let span = (hi - lo + 1) as u64;
     let mut w = 0u64;
     for k in 0..8 {

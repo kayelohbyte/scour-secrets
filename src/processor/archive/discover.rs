@@ -114,7 +114,9 @@ impl ArchiveProcessor {
             if entry.is_dir() {
                 continue;
             }
-            let name = sanitize_zip_entry_name(entry.name());
+            let name = sanitize_zip_entry_name(&entry.name().map_err(|_| {
+                SanitizeError::ArchiveError(format!("zip entry {i}: unreadable name"))
+            })?);
             let hint = Some(entry.size());
             self.discover_entry(&name, &mut entry, hint, depth)?;
         }

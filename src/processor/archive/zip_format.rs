@@ -79,7 +79,9 @@ impl ArchiveProcessor {
                 total_uncompressed_size = total_uncompressed_size.saturating_add(size);
             }
             metas.push(ZipMeta {
-                name: sanitize_zip_entry_name(entry.name()),
+                name: sanitize_zip_entry_name(&entry.name().map_err(|_| {
+                    SanitizeError::ArchiveError(format!("zip entry {i}: unreadable name"))
+                })?),
                 is_dir,
                 compression: entry.compression(),
                 last_modified: entry.last_modified(),

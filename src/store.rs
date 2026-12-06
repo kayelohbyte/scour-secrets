@@ -954,7 +954,7 @@ mod tests {
         let s1 = store
             .get_or_insert(&Category::Email, "alice@corp.com")
             .unwrap();
-        assert!(!s1.is_empty());
+        assert_ne!(s1.len(), 0);
         assert!(s1.contains("@corp.com"), "domain must be preserved");
         assert_eq!(s1.len(), "alice@corp.com".len(), "length must be preserved");
         assert_eq!(store.len(), 1);
@@ -1106,7 +1106,7 @@ mod tests {
         store.get_or_insert(&Category::Email, "a@a.com").unwrap();
         // Re-inserting same value should succeed (fast path).
         let s2 = store.get_or_insert(&Category::Email, "a@a.com").unwrap();
-        assert!(!s2.is_empty());
+        assert_ne!(s2.len(), 0);
     }
 
     // --- Random generator within store ---
@@ -1210,14 +1210,14 @@ mod tests {
     #[test]
     fn is_empty_on_new_store() {
         let store = hmac_store(None);
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0);
     }
 
     #[test]
     fn is_empty_false_after_insert() {
         let store = hmac_store(None);
         store.get_or_insert(&Category::Email, "a@a.com").unwrap();
-        assert!(!store.is_empty());
+        assert_ne!(store.len(), 0);
     }
 
     #[test]
@@ -1231,7 +1231,7 @@ mod tests {
         assert_eq!(store.len(), 1);
         clone.clear();
         assert_eq!(store.len(), 0, "clear via Arc must empty the shared store");
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0);
     }
 
     #[test]
@@ -1242,7 +1242,7 @@ mod tests {
         assert_eq!(store.len(), 2);
         store.clear();
         assert_eq!(store.len(), 0);
-        assert!(store.is_empty());
+        assert_eq!(store.len(), 0);
     }
 
     #[test]
@@ -1302,7 +1302,7 @@ mod tests {
         store.get_or_insert(&Category::Email, "a@a.com").unwrap();
         let snap = store.snapshot();
         let new: Vec<_> = store.iter_since(snap).collect();
-        assert!(new.is_empty());
+        assert_eq!(new.len(), 0);
     }
 
     // --- new_with_allowlist ---

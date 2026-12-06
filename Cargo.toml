@@ -1,6 +1,6 @@
 [package]
 name = "scour-secrets"
-version = "0.21.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Deterministic one-way data sanitization engine"
@@ -67,7 +67,7 @@ csv = { version = "1", optional = true }
 # Low-level CSV state machine (byte-accurate field spans for in-place editing).
 csv-core = { version = "0.1", optional = true }
 # Archive processors (feature = "archive")
-zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 tar = { version = "0.4.45", optional = true }
 flate2 = { version = "1", optional = true }
 # CLI-only (feature = "cli")
@@ -118,3 +118,8 @@ required-features = ["cli"]
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[lints.clippy]
+# Clippy 1.100 asks for `assert_eq!(v, [])` over `assert!(v.is_empty())`; the
+# second reads better and the failure message adds nothing for an empty check.
+assert_is_empty = "allow"

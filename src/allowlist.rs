@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn regex_char_warning() {
         let result = AllowlistMatcher::new(vec!["^bad$".into()]);
-        assert!(!result.warnings.is_empty());
+        assert_ne!(result.warnings.len(), 0);
     }
 
     #[test]
@@ -592,7 +592,7 @@ mod tests {
     #[test]
     fn metacharacter_warning_updated_to_suggest_regex_prefix() {
         let result = AllowlistMatcher::new(vec!["^bad$".into()]);
-        assert!(!result.warnings.is_empty());
+        assert_ne!(result.warnings.len(), 0);
         assert!(
             result.warnings[0].contains("regex:"),
             "warning should suggest regex: prefix, got: {}",
