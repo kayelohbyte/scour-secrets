@@ -92,58 +92,68 @@ fn can_prompt() -> bool {
 }
 
 /// Read a password from a file, enforcing strict Unix permissions.
-#[cfg(unix)]
 pub(crate) fn read_password_file(path: &Path) -> Result<Zeroizing<String>, String> {
-    use nix::sys::stat::fstat;
-    use std::os::unix::io::AsRawFd;
-
-    let file = fs::File::open(path)
-        .map_err(|e| format!("cannot open password file {}: {e}", path.display()))?;
-
-    let stat = fstat(file.as_raw_fd())
-        .map_err(|e| format!("cannot stat password file {}: {e}", path.display()))?;
-
-    let mode = stat.st_mode & 0o777;
-    if mode != 0o600 && mode != 0o400 {
-        return Err(format!(
-            "password file {} has permissions {:04o}; expected 0600 or 0400. \
-             Fix with: chmod 600 {}",
-            path.display(),
-            mode,
-            path.display(),
-        ));
-    }
-
-    read_password_file_contents(path)
+    read_secret_file(path, "password file")
 }
 
-/// Read a password from a file (no permission checks on non-Unix platforms).
-#[cfg(not(unix))]
-pub(crate) fn read_password_file(path: &Path) -> Result<Zeroizing<String>, String> {
+/// Read a one-line secret (a password, an API key) from a file. `what` names
+/// the file in error messages, which never include its contents.
+///
+/// The file is opened once, and the permission check, the size check and
+/// the read all use that handle, so the file cannot be swapped in between.
+/// On Unix it must be mode 0600 or 0400. One trailing newline is dropped;
+/// an empty result is an error.
+pub(crate) fn read_secret_file(path: &Path, what: &str) -> Result<Zeroizing<String>, String> {
+    use std::io::Read;
+    const MAX_SECRET_FILE_BYTES: u64 = 4096;
+
+    let file =
+        fs::File::open(path).map_err(|e| format!("cannot open {what} {}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {what} {}: {e}", path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o600 && mode != 0o400 {
+            return Err(format!(
+                "{what} {} has permissions {:04o}; expected 0600 or 0400. \
+                 Fix with: chmod 600 {}",
+                path.display(),
+                mode,
+                path.display(),
+            ));
+        }
+    }
+    #[cfg(not(unix))]
     eprintln!(
-        "warning: password-file permission checks are only available on Unix. \
+        "warning: {what} permission checks are only available on Unix. \
          Ensure {} is not world-readable.",
         path.display(),
     );
-    read_password_file_contents(path)
-}
 
-fn read_password_file_contents(path: &Path) -> Result<Zeroizing<String>, String> {
-    const MAX_PASSWORD_FILE_BYTES: u64 = 4096;
-    let size = fs::metadata(path)
-        .map_err(|e| format!("cannot stat password file {}: {e}", path.display()))?
-        .len();
-    if size > MAX_PASSWORD_FILE_BYTES {
+    let size = meta.len();
+    if size > MAX_SECRET_FILE_BYTES {
         return Err(format!(
-            "password file {} is too large ({size} bytes); expected ≤ {MAX_PASSWORD_FILE_BYTES} bytes",
+            "{what} {} is too large ({size} bytes); expected ≤ {MAX_SECRET_FILE_BYTES} bytes",
             path.display(),
         ));
     }
 
-    let mut contents = Zeroizing::new(
-        fs::read_to_string(path)
-            .map_err(|e| format!("cannot read password file {}: {e}", path.display()))?,
-    );
+    // Capacity for the whole bounded read up front, so the buffer never
+    // reallocates and leaves an unzeroized copy behind.
+    let mut contents = Zeroizing::new(String::with_capacity(MAX_SECRET_FILE_BYTES as usize + 1));
+    file.take(MAX_SECRET_FILE_BYTES + 1)
+        .read_to_string(&mut contents)
+        .map_err(|e| format!("cannot read {what} {}: {e}", path.display()))?;
+    if contents.len() as u64 > MAX_SECRET_FILE_BYTES {
+        return Err(format!(
+            "{what} {} is too large; expected ≤ {MAX_SECRET_FILE_BYTES} bytes",
+            path.display(),
+        ));
+    }
 
     if contents.ends_with('\n') {
         contents.pop();
@@ -153,7 +163,7 @@ fn read_password_file_contents(path: &Path) -> Result<Zeroizing<String>, String>
     }
 
     if contents.is_empty() {
-        return Err(format!("password file {} is empty", path.display()));
+        return Err(format!("{what} {} is empty", path.display()));
     }
 
     Ok(contents)
@@ -294,50 +304,63 @@ mod tests {
     }
 
     #[test]
-    fn read_password_file_contents_strips_lf() {
+    fn read_password_file_strips_lf() {
         let f = write_temp(b"mysecret\n");
-        let pw = read_password_file_contents(f.path()).unwrap();
+        let pw = read_password_file(f.path()).unwrap();
         assert_eq!(pw.as_str(), "mysecret");
     }
 
     #[test]
-    fn read_password_file_contents_strips_crlf() {
+    fn read_password_file_strips_crlf() {
         let f = write_temp(b"mysecret\r\n");
-        let pw = read_password_file_contents(f.path()).unwrap();
+        let pw = read_password_file(f.path()).unwrap();
         assert_eq!(pw.as_str(), "mysecret");
     }
 
     #[test]
-    fn read_password_file_contents_no_trailing_newline() {
+    fn read_password_file_no_trailing_newline() {
         let f = write_temp(b"mysecret");
-        let pw = read_password_file_contents(f.path()).unwrap();
+        let pw = read_password_file(f.path()).unwrap();
         assert_eq!(pw.as_str(), "mysecret");
     }
 
     #[test]
-    fn read_password_file_contents_empty_after_strip_is_error() {
+    fn read_password_file_empty_after_strip_is_error() {
         let f = write_temp(b"\n");
-        assert!(read_password_file_contents(f.path()).is_err());
+        assert!(read_password_file(f.path()).is_err());
     }
 
     #[test]
-    fn read_password_file_contents_empty_file_is_error() {
+    fn read_password_file_empty_file_is_error() {
         let f = write_temp(b"");
-        assert!(read_password_file_contents(f.path()).is_err());
+        assert!(read_password_file(f.path()).is_err());
     }
 
     #[test]
-    fn read_password_file_contents_oversized_is_error() {
+    fn read_password_file_oversized_is_error() {
         let f = write_temp(&vec![b'x'; 4097]);
-        let err = read_password_file_contents(f.path()).unwrap_err();
+        let err = read_password_file(f.path()).unwrap_err();
         assert!(err.contains("too large"), "expected 'too large' in: {err}");
     }
 
     #[test]
-    fn read_password_file_contents_preserves_internal_newlines() {
+    fn read_password_file_preserves_internal_newlines() {
         // Only the trailing newline is stripped; embedded newlines stay.
         let f = write_temp(b"line1\nline2\n");
-        let pw = read_password_file_contents(f.path()).unwrap();
+        let pw = read_password_file(f.path()).unwrap();
         assert_eq!(pw.as_str(), "line1\nline2");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn read_secret_file_rejects_loose_permissions_without_echoing() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = write_temp(b"sk-live-123\n");
+        std::fs::set_permissions(f.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let err = read_secret_file(f.path(), "LLM key file").unwrap_err();
+        assert!(
+            err.contains("LLM key file") && err.contains("0644"),
+            "{err}"
+        );
+        assert!(!err.contains("sk-live"), "{err}");
     }
 }

@@ -305,8 +305,9 @@ pub(crate) struct Cli {
     )]
     pub(crate) password_file: Option<PathBuf>,
 
-    /// Treat the secrets file as AES-256-GCM encrypted. Requires a password via
-    /// `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`.
+    /// Treat the secrets file as AES-256-GCM encrypted (automatic for a `.enc`
+    /// file). Requires a password via `-p`, `--password-file`, or
+    /// `SCOUR_SECRETS_PASSWORD`.
     #[arg(help_heading = "Secrets and keys", long)]
     pub(crate) encrypted_secrets: bool,
 
@@ -494,16 +495,16 @@ pub(crate) struct Cli {
     )]
     pub(crate) llm_model: Option<String>,
 
-    /// API key for --llm-endpoint. Prefer SCOUR_SECRETS_LLM_KEY env var for real keys;
-    /// passing the value as a flag exposes it in process listings (ps, /proc).
-    /// Local models (Ollama, LM Studio) accept any non-empty value.
+    /// Read the API key for --llm-endpoint from FILE (must be 0600/0400).
+    /// Otherwise SCOUR_SECRETS_LLM_KEY is used. Local models (Ollama,
+    /// LM Studio) accept any key and need neither.
     #[arg(
         help_heading = "LLM",
         long,
-        value_name = "KEY",
-        env = "SCOUR_SECRETS_LLM_KEY"
+        value_name = "FILE",
+        requires = "llm_endpoint"
     )]
-    pub(crate) llm_key: Option<String>,
+    pub(crate) llm_key_file: Option<PathBuf>,
 
     /// Log output format (default: human).
     #[arg(help_heading = "Logging", long, value_enum, value_name = "FMT")]
@@ -618,7 +619,7 @@ impl Default for Cli {
             llm: None,
             llm_endpoint: None,
             llm_model: None,
-            llm_key: None,
+            llm_key_file: None,
             app: vec![],
             allow: vec![],
             extra_pattern: vec![],
@@ -949,7 +950,7 @@ pub(crate) struct ScanArgs {
     #[arg(short = 's', long = "secrets-file", value_name = "FILE")]
     pub(crate) secrets_file: Option<PathBuf>,
 
-    /// Treat the secrets file as AES-256-GCM encrypted.
+    /// Treat the secrets file as AES-256-GCM encrypted (automatic for a `.enc` file).
     #[arg(long)]
     pub(crate) encrypted_secrets: bool,
 
@@ -1034,11 +1035,11 @@ pub(crate) struct ScanArgs {
     #[arg(long)]
     pub(crate) quiet: bool,
 
-    /// Write findings as NDJSON to stdout instead of human-readable log output.
-    /// One JSON object per file, plus a summary line. Implies --progress off.
-    /// Pipe into `jq`, `wc -l`, SIEM tools, etc.
-    #[arg(long)]
-    pub(crate) findings: bool,
+    /// Write per-file findings as NDJSON to PATH (stdout when omitted or `-`).
+    /// One JSON object per file, plus a summary line. Writing to stdout
+    /// implies --progress off.
+    #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "-")]
+    pub(crate) findings: Option<PathBuf>,
 
     /// Enable Shannon entropy detection with this threshold (bits/char, e.g. 4.5).
     #[arg(long, value_name = "THRESHOLD")]

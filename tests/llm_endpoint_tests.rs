@@ -157,6 +157,7 @@ fn run(args: &[&str], stdin_data: &[u8]) -> std::process::Output {
         .args(args)
         .env("SCOUR_SECRETS_LOG", "error")
         .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env_remove("SCOUR_SECRETS_LLM_KEY")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -164,6 +165,18 @@ fn run(args: &[&str], stdin_data: &[u8]) -> std::process::Output {
         .unwrap();
     child.stdin.as_mut().unwrap().write_all(stdin_data).unwrap();
     child.wait_with_output().unwrap()
+}
+
+/// Write `key` to a 0600 file in `dir` and return its path.
+fn key_file(dir: &std::path::Path, key: &str) -> String {
+    let path = dir.join("llm.key");
+    fs::write(&path, format!("{key}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    path.to_str().unwrap().to_string()
 }
 
 fn stdout(o: &std::process::Output) -> String {
@@ -195,8 +208,8 @@ fn endpoint_streams_content_to_stdout() {
             &server.endpoint(),
             "--llm-model",
             "test-model",
-            "--llm-key",
-            server.token(),
+            "--llm-key-file",
+            &key_file(dir.path(), server.token()),
         ],
         b"log data\n",
     );
@@ -227,8 +240,8 @@ fn endpoint_wrong_token_exits_nonzero() {
             &server.endpoint(),
             "--llm-model",
             "test-model",
-            "--llm-key",
-            "wrong-token",
+            "--llm-key-file",
+            &key_file(dir.path(), "wrong-token"),
         ],
         b"log data\n",
     );
@@ -268,8 +281,8 @@ fn endpoint_http_error_exits_nonzero() {
             &server.endpoint(),
             "--llm-model",
             "test-model",
-            "--llm-key",
-            server.token(),
+            "--llm-key-file",
+            &key_file(dir.path(), server.token()),
         ],
         b"log data\n",
     );
@@ -300,8 +313,8 @@ fn endpoint_esc_bytes_stripped_from_output() {
             &server.endpoint(),
             "--llm-model",
             "test-model",
-            "--llm-key",
-            server.token(),
+            "--llm-key-file",
+            &key_file(dir.path(), server.token()),
         ],
         b"log data\n",
     );
@@ -316,4 +329,90 @@ fn endpoint_esc_bytes_stripped_from_output() {
         s.contains("[31mred[0m normal"),
         "non-ESC content must be preserved; got:\n{s}"
     );
+}
+
+#[test]
+fn llm_key_value_flag_is_removed() {
+    let out = run(
+        &[
+            "-",
+            "--llm",
+            "--llm-endpoint",
+            "http://127.0.0.1:9/v1",
+            "--llm-model",
+            "m",
+            "--llm-key",
+            "sk-should-never-be-in-argv",
+        ],
+        b"x\n",
+    );
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("--llm-key"), "got:\n{err}");
+    assert!(
+        !err.contains("sk-should-never-be-in-argv"),
+        "the rejected value must not be echoed; got:\n{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn llm_key_file_with_loose_permissions_fails_before_any_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let secrets = empty_secrets(dir.path());
+    let path = dir.path().join("llm.key");
+    fs::write(&path, "sk-loose\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let out = run(
+        &[
+            "-",
+            "-s",
+            secrets.to_str().unwrap(),
+            "--llm",
+            "--llm-endpoint",
+            "http://127.0.0.1:9/v1",
+            "--llm-model",
+            "m",
+            "--llm-key-file",
+            path.to_str().unwrap(),
+        ],
+        b"x\n",
+    );
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("0644"), "got:\n{err}");
+    assert!(!err.contains("sk-loose"), "the key must never be printed");
+    assert!(stdout(&out).is_empty());
+}
+
+#[test]
+fn llm_key_env_var_is_used() {
+    let dir = tempdir().unwrap();
+    let secrets = empty_secrets(dir.path());
+    let server = MockServer::start(TOKEN, ok_sse(&["env", " key"]));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args([
+            "-",
+            "-s",
+            secrets.to_str().unwrap(),
+            "--llm",
+            "--llm-endpoint",
+            &server.endpoint(),
+            "--llm-model",
+            "test-model",
+        ])
+        .env("SCOUR_SECRETS_LOG", "error")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .env("SCOUR_SECRETS_LLM_KEY", server.token())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(b"log\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stdout(&out).contains("env key"));
 }

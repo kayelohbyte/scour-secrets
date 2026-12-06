@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use scour_secrets::secrets::{parse_secrets, SecretsFormat};
@@ -24,22 +24,26 @@ use crate::progress::ProgressMode;
 use crate::sanitize::run_sanitize;
 
 pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
-    let pre_resolved_password: Option<Zeroizing<String>> =
-        if args.encrypted_secrets && !args.password {
-            if let Some(ref pf) = args.password_file {
-                Some(read_password_file(pf).map_err(|e| (e, 1))?)
-            } else if let Ok(pw) = std::env::var("SCOUR_SECRETS_PASSWORD") {
-                std::env::remove_var("SCOUR_SECRETS_PASSWORD");
-                eprintln!("info: using password from SCOUR_SECRETS_PASSWORD environment variable");
-                Some(Zeroizing::new(pw))
-            } else {
-                None
-            }
-        } else if args.encrypted_secrets && args.password {
-            Some(prompt_password("secrets file").map_err(|e| (e, 1))?)
+    let encrypted_secrets = args.encrypted_secrets
+        || args
+            .secrets_file
+            .as_deref()
+            .is_some_and(crate::input::secrets_file_looks_encrypted);
+    let pre_resolved_password: Option<Zeroizing<String>> = if encrypted_secrets && !args.password {
+        if let Some(ref pf) = args.password_file {
+            Some(read_password_file(pf).map_err(|e| (e, 1))?)
+        } else if let Ok(pw) = std::env::var("SCOUR_SECRETS_PASSWORD") {
+            std::env::remove_var("SCOUR_SECRETS_PASSWORD");
+            eprintln!("info: using password from SCOUR_SECRETS_PASSWORD environment variable");
+            Some(Zeroizing::new(pw))
         } else {
             None
-        };
+        }
+    } else if encrypted_secrets && args.password {
+        Some(prompt_password("secrets file").map_err(|e| (e, 1))?)
+    } else {
+        None
+    };
 
     let cli = Cli {
         command: None,
@@ -49,7 +53,7 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         profile: args.profile.clone(),
         password: args.password,
         password_file: args.password_file.clone(),
-        encrypted_secrets: args.encrypted_secrets,
+        encrypted_secrets,
         format: args.format,
         dry_run: true,
         fail_on_match: true,
@@ -75,7 +79,7 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         max_archive_depth: DEFAULT_ARCHIVE_DEPTH,
         log_format: args.log_format,
         log_level: args.log_level,
-        progress: if args.findings {
+        progress: if args.findings.as_deref() == Some(Path::new("-")) {
             Some(ProgressMode::Off)
         } else {
             args.progress
@@ -96,15 +100,11 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         llm: None,
         llm_endpoint: None,
         llm_model: None,
-        llm_key: None,
+        llm_key_file: None,
         extra_pattern: vec![],
         app: args.app.clone(),
         allow: args.allow.clone(),
-        findings: if args.findings {
-            Some(PathBuf::from("-"))
-        } else {
-            None
-        },
+        findings: args.findings.clone(),
         entropy_threshold: args.entropy_threshold,
     };
 

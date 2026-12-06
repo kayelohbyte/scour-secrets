@@ -11,6 +11,14 @@ use crate::apps::{builtin_app_names, user_apps_dir, validate_app_name, BUILTIN_A
 use crate::cli_args::{Cli, LogFormat, LogLevel};
 use crate::scanner_builder::build_scan_config;
 
+/// Whether a secrets file is treated as encrypted without
+/// `--encrypted-secrets`: its extension is `.enc` (any case), the suffix
+/// `scour-secrets encrypt` output uses.
+pub(crate) fn secrets_file_looks_encrypted(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("enc"))
+}
+
 /// Initialise the `tracing` subscriber.
 ///
 /// Level precedence: `flag_level` (an explicit `--log-level`), then the
@@ -804,6 +812,12 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
 
     if let Some(ref endpoint) = cli.llm_endpoint {
         crate::llm_client::validate_endpoint_scheme(endpoint)?;
+    }
+
+    // Fail before any work if the key file is unusable; the key is read
+    // again (and dropped here) when the prompt is sent.
+    if let Some(ref path) = cli.llm_key_file {
+        crate::crypto::read_secret_file(path, "LLM key file")?;
     }
 
     if cli.llm_endpoint.is_some() && cli.llm_model.is_none() {

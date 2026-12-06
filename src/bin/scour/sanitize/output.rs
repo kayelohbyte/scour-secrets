@@ -93,8 +93,8 @@ pub(super) fn write_run_output(
                 let model = cli.llm_model.as_deref().ok_or_else(|| {
                     ("--llm-model is required with --llm-endpoint".to_string(), 1)
                 })?;
-                let key = cli.llm_key.as_deref().unwrap_or("local");
-                crate::llm_client::send_prompt(endpoint, model, key, &prompt)
+                let key = resolve_llm_key(cli).map_err(|e| (e, 1))?;
+                crate::llm_client::send_prompt(endpoint, model, &key, &prompt)
                     .map_err(|e| (e, 1))?;
             } else {
                 let stdout = io::stdout();
@@ -263,4 +263,17 @@ pub(super) fn write_run_output(
     }
 
     Ok(())
+}
+
+/// The API key for `--llm-endpoint`: `--llm-key-file`, then
+/// `SCOUR_SECRETS_LLM_KEY`, then a placeholder that local servers accept.
+/// The key never comes from argv, where `ps` would show it.
+pub(crate) fn resolve_llm_key(cli: &Cli) -> Result<Zeroizing<String>, String> {
+    if let Some(ref path) = cli.llm_key_file {
+        return crate::crypto::read_secret_file(path, "LLM key file");
+    }
+    match std::env::var("SCOUR_SECRETS_LLM_KEY") {
+        Ok(key) if !key.is_empty() => Ok(Zeroizing::new(key)),
+        _ => Ok(Zeroizing::new("local".to_string())),
+    }
 }

@@ -103,7 +103,7 @@ to stream it to any OpenAI-compatible API instead.
 |------|---------|-------------|
 | `--llm-endpoint <URL>` | `SCOUR_SECRETS_LLM_ENDPOINT` | Base URL of the OpenAI-compatible endpoint (e.g. `http://localhost:11434/v1` for Ollama). Requires `--llm`. |
 | `--llm-model <MODEL>` | `SCOUR_SECRETS_LLM_MODEL` | Model name sent in the request body (e.g. `phi4-mini`, `gpt-4o`). Required by most endpoints. |
-| `--llm-key <KEY>` | `SCOUR_SECRETS_LLM_KEY` | Bearer token / API key. Use the env var — passing on the CLI exposes it in `ps` output. Local models accept any non-empty value. |
+| `--llm-key-file <FILE>` | `SCOUR_SECRETS_LLM_KEY` | Bearer token / API key: read from FILE (one line, `0600`/`0400`), else from the env var. No flag takes the key itself, since argv shows in `ps`. Local models accept any key and need neither. |
 
 The client enforces: HTTPS/HTTP scheme only (no `file://`, `data://`, etc.),
 10 MiB SSE stream cap, ESC byte stripping from decoded content, and a separate
@@ -113,14 +113,12 @@ connect timeout distinct from the read timeout.
 # Local Ollama model:
 export SCOUR_SECRETS_LLM_ENDPOINT=http://localhost:11434/v1
 export SCOUR_SECRETS_LLM_MODEL=phi4-mini
-export SCOUR_SECRETS_LLM_KEY=ollama    # any non-empty value
 scour-secrets server.log -s patterns.yaml --llm troubleshoot
 
 # LM Studio (default port 1234):
 scour-secrets config.yaml -s patterns.yaml --llm review-config \
   --llm-endpoint http://localhost:1234/v1 \
-  --llm-model lmstudio-community/Meta-Llama-3-8B-Instruct-GGUF \
-  --llm-key lm-studio
+  --llm-model lmstudio-community/Meta-Llama-3-8B-Instruct-GGUF
 
 # OpenAI (key from environment):
 export SCOUR_SECRETS_LLM_KEY=sk-proj-...
@@ -133,7 +131,7 @@ scour-secrets server.log -s patterns.yaml \
   --report report.json --extract-context \
   --llm troubleshoot \
   --llm-endpoint http://localhost:11434/v1 \
-  --llm-model phi4-mini --llm-key x
+  --llm-model phi4-mini
 ```
 
 ## API Reference

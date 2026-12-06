@@ -57,7 +57,23 @@ These are breaking: the old spellings are gone, with no alias.
 - **`--quick` → `--extra-pattern`.** Report labels are
   `extra-pattern:<position>`.
 
+### Behaviour changes
+
+- **`scan --findings` takes an optional PATH**, like the default mode. It
+  used to be a plain switch, so `scan --findings out.ndjson` scanned
+  `out.ndjson` as an input; now it writes the findings there. A bare
+  `--findings` still writes to stdout, so put inputs before it.
+- **A secrets file named `*.enc` is decrypted without
+  `--encrypted-secrets`**, in the default mode, `scan` and project
+  configs, as the MCP server already did. The flag still forces decryption
+  for any other name. A plaintext file named `.enc` now fails to decrypt.
+- **`--llm-key-file FILE`** replaces `--llm-key` (see Removed).
+
 ### Removed
+
+- **`--llm-key KEY`.** A key in argv shows in process listings. Use the new
+  `--llm-key-file FILE` (one line, mode 0600/0400) or
+  `SCOUR_SECRETS_LLM_KEY`.
 
 - **`--no-progress`** (default mode and `scan`), deprecated since the
   `--progress` flag arrived. Use `--progress off`; `scan` now accepts
@@ -69,6 +85,11 @@ These are breaking: the old spellings are gone, with no alias.
   built-in server.
 
 ### Fixed
+
+- **Password files are checked and read through one handle.** The
+  permission check ran on an opened file but the read reopened the path, so
+  a file swapped in between was read unchecked. `--password-file` and the
+  new `--llm-key-file` now share one reader that opens the file once.
 
 - **`--extra-pattern` (formerly `--quick`) patterns no longer leak into reports.** Each pattern's label
   was `quick:<pattern>`, so a literal secret passed to `--quick` appeared

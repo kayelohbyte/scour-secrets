@@ -85,6 +85,13 @@ pub(crate) fn run_sanitize(
     let cli_snapshot = CliConfigSnapshot::capture(&cli);
     let flag_log_level = cli.log_level;
     let mut cli = config_layer::merge_settings(cli);
+    if cli
+        .secrets_file
+        .as_deref()
+        .is_some_and(crate::input::secrets_file_looks_encrypted)
+    {
+        cli.encrypted_secrets = true;
+    }
     crate::input::init_logging(
         cli.effective_log_format(),
         flag_log_level,

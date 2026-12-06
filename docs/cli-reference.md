@@ -46,7 +46,8 @@ For the full `settings.yaml` key reference and an annotated example, see the [Se
 | `SCOUR_SECRETS_NO_SETTINGS=1` | Skip global `settings.yaml` loading entirely. |
 | `SCOUR_SECRETS_LOG` | Default log level when `--log-level` is not passed (`off`, `error`, `warn`, `info`, `debug`, `trace`). |
 | `SCOUR_SECRETS_PASSWORD` | Decryption password for encrypted secrets files (non-interactive alternative to `-p` / `--password-file`). |
-| `SCOUR_SECRETS_LLM_ENDPOINT` / `SCOUR_SECRETS_LLM_MODEL` / `SCOUR_SECRETS_LLM_KEY` | Defaults for `--llm-endpoint` / `--llm-model` / `--llm-key`. |
+| `SCOUR_SECRETS_LLM_ENDPOINT` / `SCOUR_SECRETS_LLM_MODEL` | Defaults for `--llm-endpoint` / `--llm-model`. |
+| `SCOUR_SECRETS_LLM_KEY` | API key for `--llm-endpoint` when `--llm-key-file` is not given. |
 | `SCOUR_SECRETS_SKIP=1` | Inside an installed git hook, bypass scanning for one commit or push. |
 
 `SCOUR_SECRETS_SECRETS_DIR` is **MCP-only** — it configures the MCP server's per-namespace secret store, not the CLI. See [docs/mcp.md](mcp.md).
@@ -247,7 +248,7 @@ scour-secrets scan [OPTIONS] [INPUT]...
 |------|-------------|
 | `[INPUT]...` | Files, directories, or archives to scan. Omit to read from stdin. |
 | `-s, --secrets-file <FILE>` | Secrets file to match against. |
-| `--encrypted-secrets` | Secrets file is AES-256-GCM encrypted. |
+| `--encrypted-secrets` | Secrets file is AES-256-GCM encrypted. Automatic when it ends in `.enc`. |
 | `-p, --password` | Prompt for decryption password interactively. |
 | `-P, --password-file <FILE>` | Read decryption password from a file (0600/0400 only). |
 | `--app <APPS>` | App bundle(s) to load. Comma-separated. Repeatable. |
@@ -263,7 +264,7 @@ scour-secrets scan [OPTIONS] [INPUT]...
 | `-r, --report [PATH]` | Write a match report to PATH (or stderr if omitted). |
 | `--report-format <FMT>` | Format for `--report` output: `json` (default), `sarif`, or `html`. |
 | `--entropy-threshold <THRESHOLD>` | Enable Shannon entropy detection for high-entropy tokens (bits/char, e.g. `4.5`). Off by default. Prints an entropy calibration histogram to stderr (counts only — no token values). |
-| `--findings` | Write per-file findings as NDJSON to stdout instead of human-readable log. One JSON object per file plus a summary line. Implies `--progress off`. |
+| `--findings [PATH]` | Write per-file findings as NDJSON to PATH, or to stdout when PATH is omitted or `-`. One JSON object per file plus a summary line. Writing to stdout implies `--progress off`. Put inputs before a bare `--findings`, or write `--findings=-`, so an input is not read as the path. |
 | `--threads <N>` | Worker thread count (default: auto). |
 | `--log-format <FMT>` | `human` (default) or `json`. |
 | `--log-level <LEVEL>` | `off`, `error`, `warn` (default), `info`, `debug`, or `trace`. Beats `SCOUR_SECRETS_LOG`. |
@@ -272,7 +273,7 @@ scour-secrets scan [OPTIONS] [INPUT]...
 
 **Exit codes:** `0` = clean, `2` = matches found, `1` = error.
 
-**`--findings` flag:** writes per-file findings as NDJSON to stdout instead of human-readable log output. Each line is a self-contained JSON object — one per file, plus a summary line. Implies `--progress off`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools.
+**`--findings [PATH]` flag:** writes per-file findings as NDJSON to PATH, or to stdout when PATH is omitted or `-`. Each line is a self-contained JSON object — one per file, plus a summary line. Writing to stdout implies `--progress off`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools.
 
 ```
 {"type":"file","file":"server.log","matches":3,"clean":false,"patterns":{"aws_access_key":2,"github_pat":1},"bytes_processed":4096}
@@ -732,7 +733,7 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 | `-s, --secrets-file <FILE>` | `-s` | Path to a secrets file. Plaintext (`.json`, `.yaml`, `.toml`) is loaded directly by default. Use `--encrypted-secrets` to decrypt an AES-256-GCM encrypted file. |
 | `-p, --password` | `-p` | Trigger an interactive password prompt (masked input, never echoed). Requires `--encrypted-secrets`. Providing this flag without `--encrypted-secrets` is an error. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
 | `-P, --password-file <FILE>` | `-P` | Read the decryption password from a file. Requires `--encrypted-secrets`. The file must have permissions `0600` or `0400` (owner-only). Trailing newline is stripped. |
-| `--encrypted-secrets` | | Treat the secrets file as AES-256-GCM encrypted and decrypt it before loading. Requires a password via `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`. Without this flag the file is loaded as plaintext. Providing any password input without this flag is an error. |
+| `--encrypted-secrets` | | Treat the secrets file as AES-256-GCM encrypted and decrypt it before loading. Requires a password via `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`. A secrets file whose name ends in `.enc` is decrypted without this flag; any other file is loaded as plaintext unless the flag is given. Providing a password input when the file is neither flagged nor named `.enc` is an error. |
 | `-f, --format <FMT>` | `-f` | Force input format for stdin and for inputs that aren't otherwise typeable (e.g. an extensionless file). A file whose own extension already maps to a structured format keeps that format, so this never forces an accompanying `.yaml`/`.csv`/… file to be misparsed as the stdin format. Values: `text`, `json`, `jsonl` (or `ndjson`), `yaml` (or `yml`), `xml`, `csv`, `tsv`, `key-value`, `toml`, `env`, `ini`, `log`; any other value is rejected when the command line is parsed. Required for structured processing when reading from stdin. |
 | `-n, --dry-run` | `-n` | Scan and report matches without writing output. |
 | `--fail-on-match` | | Exit with code 2 if any matches are found. |
@@ -776,7 +777,7 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 | `--llm [TEMPLATE]` | | Format the sanitized output as an LLM-ready prompt. Without `--llm-endpoint` the prompt is written to stdout; with `--llm-endpoint` it is sent to the API and the response is streamed to stdout. `TEMPLATE` selects the instruction set: `troubleshoot` (default — incident triage: root cause, event sequence, remediation), `review-config` (configuration review: misconfigurations and best practices), `review-security` (security posture: auth, network exposure, TLS, CVEs, hardcoded secrets), or a path to a custom template file. All built-in templates include a preamble explaining the sanitization model and instructing the LLM to ask clarifying questions rather than guessing at redacted values. Template text uses [caveman compression](https://github.com/wilpel/caveman-compression) to minimise instruction tokens (~45% reduction vs. natural prose) while preserving all semantic content. Combine with `--extract-context` to include notable log events. **Two modes:** without `--output` (inline mode) sanitized content is embedded directly in `<content>` blocks; with `--output` (reference mode) sanitized files are written to disk and the prompt lists their absolute paths — useful for large file sets or agentic LLMs that can read files with their own tools. The prompt is always written to stdout; `--report` still writes its JSON file normally. |
 | `--llm-endpoint <URL>` | | Send the `--llm` prompt to an OpenAI-compatible HTTP endpoint instead of printing to stdout. Requires `--llm`. The response is streamed to stdout. Local model example: `http://localhost:11434/v1` (Ollama). Cloud example: `https://api.openai.com/v1`. Set via `SCOUR_SECRETS_LLM_ENDPOINT`. |
 | `--llm-model <MODEL>` | | Model name to pass to `--llm-endpoint` (e.g. `phi4-mini`, `gpt-4o`, `llama3`). Required when the endpoint does not infer a model from the path. Set via `SCOUR_SECRETS_LLM_MODEL`. Requires `--llm-endpoint`. |
-| `--llm-key <KEY>` | | API key for `--llm-endpoint`. Prefer the `SCOUR_SECRETS_LLM_KEY` environment variable — passing the value on the command line exposes it in process listings. Local models (Ollama, LM Studio) accept any non-empty value. |
+| `--llm-key-file <FILE>` | | Read the API key for `--llm-endpoint` from FILE (one line; must be `0600` or `0400` on Unix). Without it the key comes from `SCOUR_SECRETS_LLM_KEY`. There is no flag that takes the key itself: argv shows up in process listings. Local models (Ollama, LM Studio) accept any key and need neither. |
 | `-h, --help` | `-h` | Print help. |
 | `-V, --version` | `-V` | Print version. |
 
@@ -1193,8 +1194,7 @@ scour-secrets server.log -s patterns.yaml --report /tmp/report.json --extract-co
 # Send prompt directly to a local Ollama model and stream the response:
 scour-secrets server.log -s patterns.yaml --llm troubleshoot \
   --llm-endpoint http://localhost:11434/v1 \
-  --llm-model phi4-mini \
-  --llm-key any-value
+  --llm-model phi4-mini
 
 # Send to OpenAI (key from environment variable — preferred):
 export SCOUR_SECRETS_LLM_KEY=sk-...

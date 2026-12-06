@@ -64,3 +64,65 @@ fn encrypted_secrets_without_password_fails_with_guidance() {
     );
     assert!(!stderr.contains("Device not configured"), "got: {stderr}");
 }
+
+/// Encrypt `plaintext` to `dir/secrets.yaml.enc` with `password`.
+fn encrypt_secrets(dir: &std::path::Path, plaintext: &str, password: &str) -> std::path::PathBuf {
+    let plain = dir.join("secrets.yaml");
+    let enc = dir.join("secrets.yaml.enc");
+    fs::write(&plain, plaintext).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .args(["encrypt", plain.to_str().unwrap(), enc.to_str().unwrap()])
+        .env("SCOUR_SECRETS_PASSWORD", password)
+        .env("SCOUR_SECRETS_LOG", "error")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    enc
+}
+
+#[test]
+fn enc_suffix_is_decrypted_without_the_flag() {
+    let dir = tempdir().unwrap();
+    let enc = encrypt_secrets(
+        dir.path(),
+        "- pattern: SUPERSECRET\n  kind: literal\n  category: custom:token\n  label: token\n",
+        "correct horse",
+    );
+    let input = dir.path().join("in.txt");
+    fs::write(&input, "x SUPERSECRET y\n").unwrap();
+
+    for cmd in [&[][..], &["scan"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+            .args(cmd)
+            .args([input.to_str().unwrap(), "-s", enc.to_str().unwrap()])
+            .args(if cmd.is_empty() {
+                &["-o", "-"][..]
+            } else {
+                &[][..]
+            })
+            .env("SCOUR_SECRETS_PASSWORD", "correct horse")
+            .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+            .env("SCOUR_SECRETS_LOG", "error")
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if cmd.is_empty() {
+            assert!(out.status.success(), "stderr: {stderr}");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(!stdout.contains("SUPERSECRET"), "got: {stdout}");
+        } else {
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "scan finds it; stderr: {stderr}"
+            );
+        }
+    }
+}

@@ -71,3 +71,23 @@ fn scan_format_routes_stdin_to_structured_processor() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("structured stdin (json)"), "got:\n{err}");
 }
+
+#[test]
+fn scan_findings_takes_an_optional_path() {
+    let dir = tempdir().unwrap();
+    write_secrets(dir.path());
+    fs::write(dir.path().join("in.log"), "x SUPERSECRET y\n").unwrap();
+
+    let to_file = scan(dir.path(), &["in.log", "--findings", "out.ndjson"], None);
+    assert_eq!(to_file.status.code(), Some(2));
+    let ndjson = fs::read_to_string(dir.path().join("out.ndjson")).unwrap();
+    assert!(ndjson.contains("\"type\":\"summary\""), "got:\n{ndjson}");
+    assert!(
+        !String::from_utf8_lossy(&to_file.stdout).contains("\"type\""),
+        "findings went to the file, not stdout"
+    );
+
+    let to_stdout = scan(dir.path(), &["in.log", "--findings"], None);
+    assert_eq!(to_stdout.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&to_stdout.stdout).contains("\"type\":\"summary\""));
+}
