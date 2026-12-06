@@ -365,17 +365,25 @@ pub(crate) fn structured_base_bytes(
     input_bytes: &[u8],
     filename: &str,
     fp: &FileProcessor,
-) -> Result<Option<(Vec<u8>, usize)>, String> {
+) -> Result<Option<scour_secrets::pipeline::StructuredOutput>, String> {
     fp.pipeline()
         .structured_base(input_bytes, filename)
         .map_err(|e| format!("structured processing failed: {e}"))
 }
 
+/// The format-preserving scanner for one input: the values its own
+/// structured pass mapped, or, in the sequential full-store pass, every value
+/// the store holds.
 fn build_format_preserving_scanner(
     fp: &FileProcessor,
-    snapshot: scour_secrets::store::StoreSnapshot,
+    mapped: &scour_secrets::MappedValues,
 ) -> Result<StreamScanner, scour_secrets::error::SanitizeError> {
-    fp.pipeline().format_preserving_scanner(snapshot)
+    if fp.full_store_pass {
+        let whole = scour_secrets::MappedValues::whole_store(fp.store);
+        fp.pipeline().format_preserving_scanner(&whole)
+    } else {
+        fp.pipeline().format_preserving_scanner(mapped)
+    }
 }
 
 pub(crate) fn load_profiles(path: &Path) -> Result<Vec<FileTypeProfile>, String> {

@@ -10,8 +10,10 @@
 //!    Either way the store learns every replaced value.
 //! 2. **Format-preserving scan** ([`ContentPipeline::format_preserving_scanner`]):
 //!    the base scanner, minus structure-corrupting patterns, plus every value
-//!    the structured pass discovered, runs over the structured result so the
-//!    same values are caught in comments and unstructured regions.
+//!    the structured pass mapped, runs over the structured result so the
+//!    same values are caught in comments and unstructured regions. Only this
+//!    content's own values are added, never whatever else the shared store
+//!    gained meanwhile, so the output does not depend on other threads.
 //! 3. **Entropy** ([`ContentPipeline::apply_entropy`]): high-entropy tokens
 //!    the patterns missed are replaced.
 //!
@@ -28,7 +30,7 @@ use crate::error::{Result, SanitizeError};
 use crate::processor::profile::FileTypeProfile;
 use crate::processor::registry::ProcessorRegistry;
 use crate::scanner::{literal_seed_acceptable, ScanPattern, ScanStats, StreamScanner};
-use crate::store::{MappingStore, StoreSnapshot};
+use crate::store::{record_mapped, MappedValues, MappingStore};
 
 /// Report label prefix for a literal pattern built from a profile-discovered
 /// value: the label is this prefix plus the value's category, never the value.
@@ -56,6 +58,17 @@ pub fn record_field_edits(stats: &mut ScanStats, count: usize) {
         .pattern_counts
         .entry(FIELD_EDIT_LABEL.to_string())
         .or_insert(0) += count;
+}
+
+/// The result of the structured pass over one piece of content.
+#[derive(Debug)]
+pub struct StructuredOutput {
+    /// The redacted bytes the format-preserving scanner runs over.
+    pub bytes: Vec<u8>,
+    /// How many field values the structured pass replaced.
+    pub field_edits: usize,
+    /// The values the structured pass mapped, to seed as literals.
+    pub mapped: MappedValues,
 }
 
 /// Everything one piece of content needs to be sanitized.
@@ -109,9 +122,9 @@ impl<'a> ContentPipeline<'a> {
         &self,
         content: &[u8],
         filename: &str,
-    ) -> Result<Option<(Vec<u8>, usize)>> {
+    ) -> Result<Option<StructuredOutput>> {
         Ok(match self.structured_pass(content, filename)? {
-            StructuredPass::Redacted(bytes, count) => Some((bytes, count)),
+            StructuredPass::Redacted(output) => Some(output),
             StructuredPass::None => None,
         })
     }
@@ -139,8 +152,16 @@ impl<'a> ContentPipeline<'a> {
             return Ok(StructuredPass::None);
         };
         // Prefer span-based edit mode: exact, format-preserving, leak-free.
-        match self.registry.process_to_edits(content, profile, self.store) {
-            Ok(Some((bytes, count))) => return Ok(StructuredPass::Redacted(bytes, count)),
+        let (edits, mapped) =
+            record_mapped(|| self.registry.process_to_edits(content, profile, self.store));
+        match edits {
+            Ok(Some((bytes, field_edits))) => {
+                return Ok(StructuredPass::Redacted(StructuredOutput {
+                    bytes,
+                    field_edits,
+                    mapped,
+                }))
+            }
             Ok(None) => {}
             Err(e) if self.strict => return Err(e),
             Err(e) => warn!(
@@ -154,8 +175,14 @@ impl<'a> ContentPipeline<'a> {
         // the original bytes instead would miss every field value the
         // scanner's literal gate rejects (under four characters, or a
         // four-digit number), and those would ship verbatim.
-        match self.registry.process_counted(content, profile, self.store) {
-            Ok(Some((bytes, count))) => Ok(StructuredPass::Redacted(bytes, count)),
+        let (processed, mapped) =
+            record_mapped(|| self.registry.process_counted(content, profile, self.store));
+        match processed {
+            Ok(Some((bytes, field_edits))) => Ok(StructuredPass::Redacted(StructuredOutput {
+                bytes,
+                field_edits,
+                mapped,
+            })),
             Ok(None) => Ok(StructuredPass::None),
             Err(e) if self.strict => Err(e),
             Err(e) => {
@@ -171,31 +198,35 @@ impl<'a> ContentPipeline<'a> {
 
     /// The scanner for structured content: the base scanner without
     /// structure-corrupting patterns, plus a literal pattern for every
-    /// acceptable value the store gained since `since`.
+    /// acceptable value in `mapped`.
     ///
     /// # Errors
     ///
     /// Scanner construction failures.
-    pub fn format_preserving_scanner(&self, since: StoreSnapshot) -> Result<StreamScanner> {
+    pub fn format_preserving_scanner(&self, mapped: &MappedValues) -> Result<StreamScanner> {
         self.scanner
-            .for_structured_pass(self.discovered_literals(since))
+            .for_structured_pass(self.discovered_literals(mapped))
     }
 
-    /// A literal pattern for every value the store gained since `since` that
-    /// passes [`literal_seed_acceptable`]. Callers that cache the
+    /// A literal pattern for every value in `mapped` that passes
+    /// [`literal_seed_acceptable`] and that the base scanner does not
+    /// already carry, in a fixed order. Callers that cache the
     /// no-extra-literal structured scanner use this to skip a rebuild when it
     /// is empty.
     #[must_use]
-    pub fn discovered_literals(&self, since: StoreSnapshot) -> Vec<ScanPattern> {
-        self.store
-            .iter_since(since)
-            .filter(|(_, original, _)| literal_seed_acceptable(original.as_str()))
-            .filter_map(|(category, original, _)| {
+    pub fn discovered_literals(&self, mapped: &MappedValues) -> Vec<ScanPattern> {
+        mapped
+            .sorted()
+            .into_iter()
+            .filter(|(category, original)| {
+                literal_seed_acceptable(original) && !self.scanner.has_literal(category, original)
+            })
+            .filter_map(|(category, original)| {
                 // Label by category, never the value (labels appear in
                 // user-facing report/findings/summary output, which must
                 // contain no secrets).
                 let label = format!("{DISCOVERED_LABEL_PREFIX}{category}");
-                match ScanPattern::from_literal(original.as_str(), category, label) {
+                match ScanPattern::from_literal(original, category.clone(), label) {
                     Ok(pat) => Some(pat),
                     Err(e) => {
                         warn!(error = %e, "could not compile field literal pattern");
@@ -257,9 +288,9 @@ impl<'a> ContentPipeline<'a> {
 
 /// Outcome of the structured pass over one piece of content.
 enum StructuredPass {
-    /// The redacted bytes (span edits, or the processor's output) and the
-    /// number of field values replaced.
-    Redacted(Vec<u8>, usize),
+    /// The redacted bytes (span edits, or the processor's output), the
+    /// number of field values replaced and the values mapped.
+    Redacted(StructuredOutput),
     /// No profile, the processor declined, or (non-strict) it failed.
     None,
 }

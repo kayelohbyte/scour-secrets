@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Library: the structured pass reports the values it mapped.**
+  `ContentPipeline::structured_base` returns a `StructuredOutput` (bytes,
+  field-edit count, `mapped`), and `format_preserving_scanner` and
+  `discovered_literals` take those `MappedValues` instead of a
+  `StoreSnapshot`. `record_mapped` collects the values any work maps on
+  the current thread.
+
 - **MSRV raised to Rust 1.89** (from 1.86). This lets the MCP server build
   by default and lifts the version pins that held `json5` at 0.4, `jiter`
   at 0.13 and rmcp's `uuid` below 1.27.
@@ -110,6 +117,14 @@ These are breaking: the old spellings are gone, with no alias.
 - **The sanitize-mode hook commits sanitized files.** It ran with
   `--output .`, which writes `*-sanitized` copies at the repo root, and
   then re-staged the untouched originals. It now uses `--in-place`.
+- **Output no longer depends on the thread count.** Each structured file
+  or archive entry adds its field values as literals for the rest of its
+  content. It used to add every value the shared store gained while it
+  ran, which, with entries processed in parallel, included values other
+  entries were adding at that moment. So `-d` output from `--threads 4`
+  and `--threads 5` differed (and varied between runs), and unrelated
+  values got redacted in logs. Each pass now adds only the values it
+  mapped itself.
 - **Rewriting an existing file keeps its permissions.** Atomic writes
   created the replacement with the umask default, so an in-place rewrite
   dropped an executable bit and could widen a 0600 file.

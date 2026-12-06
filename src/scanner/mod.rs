@@ -243,6 +243,10 @@ pub struct StreamScanner {
     /// Maps an Aho-Corasick pattern index → index into `self.patterns`.
     /// Only literal patterns appear here.
     literal_indices: Vec<usize>,
+    /// Indices of the literal patterns, sorted by literal text, for
+    /// [`StreamScanner::has_literal`]. Holds indices, not copies of the
+    /// literals, which may be secrets.
+    literals_sorted: Vec<usize>,
     /// Case-insensitive automaton over every distinct pattern keyword.
     /// `None` when no pattern is keyword-gated.
     keyword_ac: Option<AhoCorasick>,

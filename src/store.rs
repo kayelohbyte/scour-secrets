@@ -46,6 +46,8 @@ use crate::generator::ReplacementGenerator;
 use compact_str::CompactString;
 use dashmap::{DashMap, DashSet};
 use std::borrow::Borrow;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use zeroize::Zeroize;
@@ -179,6 +181,127 @@ pub struct MappingStore {
     allowlist: Option<Arc<AllowlistMatcher>>,
 }
 
+// ---------------------------------------------------------------------------
+// MappedValues — the values one pass mapped
+// ---------------------------------------------------------------------------
+
+/// The distinct `(category, original)` values a piece of work mapped through
+/// a [`MappingStore`], collected with [`record_mapped`].
+///
+/// A structured pass seeds exactly these as literal patterns for the rest of
+/// its content. Taking "everything the store gained since the pass began"
+/// instead would also pick up values other threads were adding at the same
+/// moment, so the output would depend on scheduling and thread count.
+///
+/// Originals are zeroized on drop and never printed by `Debug`.
+#[derive(Default)]
+pub struct MappedValues(HashMap<Category, HashSet<ZeroizingString>>);
+
+impl std::fmt::Debug for MappedValues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MappedValues(<{} values redacted>)", self.len())
+    }
+}
+
+impl MappedValues {
+    /// Every value in `store`, for callers that seed the whole store.
+    #[must_use]
+    pub fn whole_store(store: &MappingStore) -> Self {
+        let mut out = Self::default();
+        for (category, original, _) in store.iter() {
+            out.insert(&category, original.as_str());
+        }
+        out
+    }
+
+    /// Number of distinct values.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.values().map(HashSet::len).sum()
+    }
+
+    /// Whether no value was recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The values, sorted by category then value, so anything built from
+    /// them is the same on every run.
+    #[must_use]
+    pub fn sorted(&self) -> Vec<(&Category, &str)> {
+        let mut v: Vec<(&Category, &str)> = self
+            .0
+            .iter()
+            .flat_map(|(c, set)| set.iter().map(move |s| (c, s.0.as_str())))
+            .collect();
+        v.sort_by(|a, b| (a.0.to_string(), a.1).cmp(&(b.0.to_string(), b.1)));
+        v
+    }
+
+    fn insert(&mut self, category: &Category, original: &str) {
+        let set = match self.0.get_mut(category) {
+            Some(set) => set,
+            None => self.0.entry(category.clone()).or_default(),
+        };
+        if !set.contains(original) {
+            set.insert(ZeroizingString(original.to_owned()));
+        }
+    }
+
+    fn merge_from(&mut self, other: &MappedValues) {
+        for (category, set) in &other.0 {
+            for v in set {
+                self.insert(category, &v.0);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static RECORDER: RefCell<Option<MappedValues>> = const { RefCell::new(None) };
+}
+
+/// Record a value mapped on this thread, if [`record_mapped`] is active.
+fn note_mapped(category: &Category, original: &str) {
+    RECORDER.with(|r| {
+        if let Some(rec) = r.borrow_mut().as_mut() {
+            rec.insert(category, original);
+        }
+    });
+}
+
+/// Run `f` and return its result with every value it mapped through any
+/// [`MappingStore`] on this thread: [`MappingStore::get_or_insert`] calls
+/// that returned a replacement (new or existing) and
+/// [`MappingStore::register_alias`] calls. Allowlisted values and redaction
+/// masks, which pass through unmapped, are not included.
+///
+/// Nested calls each see only their own values; the outer call sees the
+/// inner values too.
+pub fn record_mapped<T>(f: impl FnOnce() -> T) -> (T, MappedValues) {
+    /// Puts the outer recorder back when dropped, also if `f` panics.
+    struct Restore {
+        outer: Option<MappedValues>,
+    }
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.outer.take();
+            RECORDER.with(|r| *r.borrow_mut() = outer);
+        }
+    }
+    let mut restore = Restore {
+        outer: RECORDER.with(|r| r.replace(Some(MappedValues::default()))),
+    };
+    let out = f();
+    let mine = RECORDER.with(|r| r.replace(None)).unwrap_or_default();
+    if let Some(o) = restore.outer.as_mut() {
+        o.merge_from(&mine);
+    }
+    drop(restore);
+    (out, mine)
+}
+
 impl MappingStore {
     // ---------------- Construction ----------------
 
@@ -262,6 +385,7 @@ impl MappingStore {
                 return Ok(CompactString::new(original));
             }
         }
+        note_mapped(category, original);
 
         // Fast path: already mapped — zero allocation.
         // `inner.get(original)` accepts `&str` via `ZeroizingString: Borrow<str>`.
@@ -419,6 +543,7 @@ impl MappingStore {
                 return;
             }
         }
+        note_mapped(category, alias);
         let inner: Arc<InnerMap> = match self.forward.get(category) {
             Some(outer) => outer.value().clone(),
             None => self
@@ -585,6 +710,59 @@ mod tests {
     fn random_store() -> MappingStore {
         let gen = Arc::new(RandomGenerator::new());
         MappingStore::new(gen, None)
+    }
+
+    // --- record_mapped ---
+
+    #[test]
+    fn record_mapped_sees_only_this_threads_values() {
+        let store = Arc::new(hmac_store(None));
+        store
+            .get_or_insert(&Category::Email, "before@x.com")
+            .unwrap();
+        let ((), mapped) = record_mapped(|| {
+            // Existing and new values both count; masks do not.
+            store
+                .get_or_insert(&Category::Email, "before@x.com")
+                .unwrap();
+            store.get_or_insert(&Category::Name, "alice").unwrap();
+            store.get_or_insert(&Category::Name, "alice").unwrap();
+            store.get_or_insert(&Category::Name, "******").unwrap();
+            store.register_alias(&Category::Name, "al\\ice", "x");
+            // Another thread mapping concurrently is not this pass's value.
+            let other = Arc::clone(&store);
+            std::thread::spawn(move || other.get_or_insert(&Category::Name, "bob").unwrap())
+                .join()
+                .unwrap();
+        });
+        let got: Vec<(String, &str)> = mapped
+            .sorted()
+            .into_iter()
+            .map(|(c, v)| (c.to_string(), v))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("email".to_string(), "before@x.com"),
+                ("name".to_string(), "al\\ice"),
+                ("name".to_string(), "alice"),
+            ]
+        );
+    }
+
+    #[test]
+    fn record_mapped_nests() {
+        let store = hmac_store(None);
+        let ((), outer) = record_mapped(|| {
+            store.get_or_insert(&Category::Name, "outer").unwrap();
+            let ((), inner) = record_mapped(|| {
+                store.get_or_insert(&Category::Name, "inner").unwrap();
+            });
+            assert_eq!(inner.len(), 1);
+        });
+        assert_eq!(outer.len(), 2);
+        // Nothing records outside a call.
+        store.get_or_insert(&Category::Name, "later").unwrap();
     }
 
     // --- Redaction-mask passthrough ---

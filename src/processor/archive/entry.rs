@@ -195,19 +195,24 @@ impl ArchiveProcessor {
                 // like macOS resource-fork ._* files) warns and falls through to
                 // the scanner below, or fails the archive when strict.
                 let pipeline = self.pipeline();
-                let pre_snapshot = self.store.snapshot();
                 let structured_base = pipeline.structured_base(&content, filename)?;
-                if let Some((base, field_edits)) = structured_base {
+                if let Some(crate::pipeline::StructuredOutput {
+                    bytes: base,
+                    field_edits,
+                    mapped,
+                }) = structured_base
+                {
                     // Run the format-preserving scanner over the structured-redacted
                     // bytes to catch the same values in comments / unstructured
-                    // regions. Field values discovered *for this entry* are added
-                    // as literal patterns so they are redacted even when the
-                    // caller's scanner does not already carry them (library usage
-                    // without a pre-discovery pass). When the delta is empty — the
-                    // common case in the CLI, where the augmented scanner already
-                    // holds every literal — a cached scanner is reused to avoid
+                    // regions. The values this entry's structured pass mapped
+                    // are added as literal patterns so they are redacted even
+                    // when the caller's scanner does not already carry them
+                    // (library usage without a pre-discovery pass). Only this
+                    // entry's own values: entries run in parallel, and values
+                    // other entries add meanwhile must not change this output.
+                    // With none to add, a cached scanner is reused to avoid
                     // rebuilding the automaton per entry.
-                    let extra = pipeline.discovered_literals(pre_snapshot);
+                    let extra = pipeline.discovered_literals(&mapped);
                     let (output, mut scan_stats) = if extra.is_empty() {
                         self.structured_pass_scanner()?.scan_bytes(&base)?
                     } else {

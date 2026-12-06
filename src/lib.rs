@@ -175,7 +175,7 @@ pub use secrets::{
     parse_category, parse_secrets, serialize_secrets, AutoLoadedSecrets, PatternCompileResult,
     SecretEntry, SecretsFormat,
 };
-pub use store::{MappingStore, StoreSnapshot};
+pub use store::{record_mapped, MappedValues, MappingStore, StoreSnapshot};
 pub use strategy::{
     CategoryAwareStrategy, EntropyMode, FakeIp, HmacHash, PreserveLength, RandomString, RandomUuid,
     Strategy, StrategyGenerator,

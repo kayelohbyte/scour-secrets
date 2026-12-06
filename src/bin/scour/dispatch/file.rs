@@ -219,22 +219,24 @@ impl FileProcessor<'_> {
             )
             .map_err(|e| e.to_string())?;
 
-        let store_snapshot = if fp.full_store_pass {
-            scour_secrets::store::StoreSnapshot::start()
-        } else {
-            fp.store.snapshot()
-        };
-        {
+        let mapped = {
             let mut reader = BufReader::new(
                 fs::File::open(input)
                     .map_err(|e| format!("failed to open {}: {e}", input.display()))?,
             );
-            streaming_proc
-                .process_stream(&mut reader, &mut io::sink(), &streaming_profile, fp.store)
-                .map_err(|e| format!("structured pass 1 failed for {}: {e}", input.display()))?;
-        }
+            let (pass, mapped) = scour_secrets::record_mapped(|| {
+                streaming_proc.process_stream(
+                    &mut reader,
+                    &mut io::sink(),
+                    &streaming_profile,
+                    fp.store,
+                )
+            });
+            pass.map_err(|e| format!("structured pass 1 failed for {}: {e}", input.display()))?;
+            mapped
+        };
         let per_file_scanner = Arc::new(
-            build_format_preserving_scanner(&fp, store_snapshot)
+            build_format_preserving_scanner(&fp, &mapped)
                 .map_err(|e| format!("failed to build per-file scanner: {e}"))?,
         );
         let ext = filename.rsplit('.').next().unwrap_or("unknown");
@@ -448,11 +450,6 @@ impl FileProcessor<'_> {
 
         let input_bytes =
             fs::read(input).map_err(|e| format!("failed to read {}: {e}", input.display()))?;
-        let store_snapshot = if fp.full_store_pass {
-            scour_secrets::store::StoreSnapshot::start()
-        } else {
-            fp.store.snapshot()
-        };
 
         let label = format!("Processing structured {}", input.display());
         with_progress_scope(fp.progress, &label, move |_| {
@@ -461,9 +458,13 @@ impl FileProcessor<'_> {
             let structured_base = structured_base_bytes(&input_bytes, filename, &fp)?;
 
             let (output_bytes, method, fallback_stats, field_edits) = match structured_base {
-                Some((base, edit_count)) => {
+                Some(scour_secrets::pipeline::StructuredOutput {
+                    bytes: base,
+                    field_edits: edit_count,
+                    mapped,
+                }) => {
                     let ext = filename.rsplit('.').next().unwrap_or("unknown");
-                    let per_file_scanner = build_format_preserving_scanner(&fp, store_snapshot)
+                    let per_file_scanner = build_format_preserving_scanner(&fp, &mapped)
                         .map_err(|e| format!("failed to build per-file scanner: {e}"))?;
                     // Scan the structured-redacted bytes for cross-occurrence
                     // (values in comments / unstructured regions) and base patterns.

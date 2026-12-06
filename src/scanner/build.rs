@@ -7,6 +7,7 @@ use super::{
     KV_LABEL_SUFFIX, MAX_LITERAL_PATTERNS, REGEX_DFA_SIZE_LIMIT, REGEX_SET_SIZE_CAP,
     REGEX_SIZE_LIMIT,
 };
+use crate::category::Category;
 use crate::error::{Result, SanitizeError};
 use crate::store::MappingStore;
 use aho_corasick::AhoCorasick;
@@ -155,12 +156,15 @@ impl StreamScanner {
 
         let (keyword_ac, pattern_keywords) = build_keyword_gates(&patterns)?;
 
+        let mut literals_sorted = literal_indices.clone();
+        literals_sorted.sort_by(|&a, &b| patterns[a].literal.cmp(&patterns[b].literal));
         Ok(Self {
             patterns,
             regex_set,
             regex_indices,
             aho_corasick,
             literal_indices,
+            literals_sorted,
             keyword_ac,
             pattern_keywords,
             store,
@@ -207,6 +211,18 @@ impl StreamScanner {
             .collect();
         patterns.extend(extra);
         Self::new(patterns, Arc::clone(&self.store), self.config.clone())
+    }
+
+    /// Whether this scanner already has a literal pattern for `literal` under
+    /// `category`, so adding another would change nothing.
+    #[must_use]
+    pub fn has_literal(&self, category: &Category, literal: &str) -> bool {
+        let lit = |i: usize| self.patterns[i].literal.as_deref().unwrap_or_default();
+        let start = self.literals_sorted.partition_point(|&i| lit(i) < literal);
+        self.literals_sorted[start..]
+            .iter()
+            .take_while(|&&i| lit(i) == literal)
+            .any(|&i| self.patterns[i].category == *category)
     }
 
     /// Access the scanner's configuration.
