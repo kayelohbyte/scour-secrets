@@ -38,6 +38,53 @@ use zeroize::Zeroize;
 pub trait ReplacementGenerator: Send + Sync {
     /// Produce a sanitized replacement for `original` classified as `category`.
     fn generate(&self, category: &Category, original: &str) -> String;
+
+    /// Produce the `attempt`-th candidate replacement for `original`.
+    ///
+    /// The [`MappingStore`](crate::store::MappingStore) never gives two
+    /// different values of one category the same replacement. When a
+    /// candidate is already taken it asks again with the next `attempt`.
+    /// Attempt 0 must equal [`generate`](Self::generate). Later attempts must
+    /// differ from one another, and must stay deterministic in
+    /// `(category, original, attempt)` for a deterministic generator.
+    ///
+    /// The default appends `-<attempt>` to the attempt-0 replacement, which
+    /// is distinct for every attempt but changes the length. The built-in
+    /// generators re-derive a same-length candidate first and only widen
+    /// after [`SAME_LENGTH_ATTEMPTS`].
+    fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
+        let base = self.generate(category, original);
+        if attempt == 0 {
+            base
+        } else {
+            format!("{base}-{attempt}")
+        }
+    }
+}
+
+/// How many candidates the built-in generators try at the original's
+/// length before widening. Short values have few same-length replacements
+/// (a one-character value has 16 hex ones), so after this many clashes the
+/// candidate becomes a `__SANITIZED_<16 hex>__` token instead.
+pub const SAME_LENGTH_ATTEMPTS: u32 = 4;
+
+/// Candidate `attempt` for the built-in generators, given the 32-byte hash
+/// derived for that attempt: the category formatter for the first
+/// [`SAME_LENGTH_ATTEMPTS`] attempts, then a 64-bit token.
+fn format_attempt(
+    category: &Category,
+    hash: &[u8; 32],
+    original: &str,
+    policy: LengthPolicy,
+    attempt: u32,
+) -> String {
+    if attempt <= SAME_LENGTH_ATTEMPTS {
+        format_replacement(category, hash, original, policy)
+    } else {
+        let hex = hex_bytes(hash);
+        let token = std::str::from_utf8(&hex[..16]).expect("hex is ASCII");
+        format!("__SANITIZED_{token}__")
+    }
 }
 
 /// Controls whether a replacement preserves the original's byte length or draws
@@ -54,7 +101,10 @@ pub trait ReplacementGenerator: Send + Sync {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum LengthPolicy {
-    /// Output byte length exactly matches the original (default).
+    /// Output byte length exactly matches the original (default). Through a
+    /// [`MappingStore`](crate::store::MappingStore), a short value whose
+    /// same-length replacements are all taken by other values gets a longer
+    /// one instead: uniqueness wins over length.
     #[default]
     Preserve,
     /// Output length is drawn from a per-category band, hiding the original's
@@ -119,14 +169,19 @@ impl HmacGenerator {
         self
     }
 
-    /// Derive the raw 32-byte HMAC digest for `(category, original)`.
-    fn derive(&self, category: &Category, original: &str) -> [u8; 32] {
+    /// Derive the raw 32-byte HMAC digest for `(category, original)`, or for
+    /// a collision-retry `attempt` (0 = the first candidate, unchanged).
+    fn derive(&self, category: &Category, original: &str, attempt: u32) -> [u8; 32] {
         type HmacSha256 = Hmac<Sha256>;
         let mut mac = HmacSha256::new_from_slice(&self.key).expect("HMAC accepts any key length");
         let tag = category.domain_tag_hmac();
         mac.update(tag.as_bytes());
         mac.update(b"\x00"); // domain separator
         mac.update(original.as_bytes());
+        if attempt > 0 {
+            mac.update(b"\x00attempt");
+            mac.update(&attempt.to_le_bytes());
+        }
         let result = mac.finalize();
         let mut out = [0u8; 32];
         out.copy_from_slice(&result.into_bytes());
@@ -136,8 +191,12 @@ impl HmacGenerator {
 
 impl ReplacementGenerator for HmacGenerator {
     fn generate(&self, category: &Category, original: &str) -> String {
-        let hash = self.derive(category, original);
-        format_replacement(category, &hash, original, self.policy)
+        self.generate_attempt(category, original, 0)
+    }
+
+    fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
+        let hash = self.derive(category, original, attempt);
+        format_attempt(category, &hash, original, self.policy, attempt)
     }
 }
 
@@ -178,10 +237,14 @@ impl Default for RandomGenerator {
 
 impl ReplacementGenerator for RandomGenerator {
     fn generate(&self, category: &Category, original: &str) -> String {
+        self.generate_attempt(category, original, 0)
+    }
+
+    fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
         let mut rng = rand::rng();
         let mut hash = [0u8; 32];
         rng.fill(&mut hash);
-        format_replacement(category, &hash, original, self.policy)
+        format_attempt(category, &hash, original, self.policy, attempt)
     }
 }
 
@@ -974,6 +1037,32 @@ fn hex_bytes(bytes: &[u8; 32]) -> [u8; 64] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generate_attempts_keep_length_then_widen() {
+        let gen = HmacGenerator::new([7u8; 32]);
+        let orig = "+1-212-555-0100";
+        assert_eq!(
+            gen.generate_attempt(&Category::Phone, orig, 0),
+            gen.generate(&Category::Phone, orig)
+        );
+        let mut seen = std::collections::HashSet::new();
+        for attempt in 0..=SAME_LENGTH_ATTEMPTS {
+            let out = gen.generate_attempt(&Category::Phone, orig, attempt);
+            assert_eq!(out.len(), orig.len(), "attempt {attempt} keeps the length");
+            assert!(seen.insert(out), "attempt {attempt} repeated a candidate");
+        }
+        let wide = gen.generate_attempt(&Category::Phone, orig, SAME_LENGTH_ATTEMPTS + 1);
+        assert!(
+            wide.starts_with("__SANITIZED_") && wide.len() == "__SANITIZED___".len() + 16,
+            "{wide}"
+        );
+        assert_eq!(
+            wide,
+            gen.generate_attempt(&Category::Phone, orig, SAME_LENGTH_ATTEMPTS + 1),
+            "deterministic"
+        );
+    }
 
     #[test]
     fn hmac_deterministic_same_input() {

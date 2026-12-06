@@ -44,7 +44,7 @@ use crate::category::Category;
 use crate::error::{Result, SanitizeError};
 use crate::generator::ReplacementGenerator;
 use compact_str::CompactString;
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use std::borrow::Borrow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -164,6 +164,10 @@ pub struct MappingStore {
     /// behind an `Arc` so it can be obtained without holding the outer shard
     /// lock during inner map operations.
     forward: DashMap<Category, Arc<InnerMap>>,
+    /// `category → replacements already handed out`, so two different
+    /// values of one category never share a replacement. Replacements are
+    /// not secret, so these need no zeroizing.
+    taken: DashMap<Category, Arc<DashSet<CompactString>>>,
     /// Replacement generator (HMAC deterministic or CSPRNG random).
     generator: Arc<dyn ReplacementGenerator>,
     /// Current number of mappings (atomic for lock-free reads).
@@ -188,6 +192,7 @@ impl MappingStore {
     pub fn new(generator: Arc<dyn ReplacementGenerator>, capacity_limit: Option<usize>) -> Self {
         Self {
             forward: DashMap::with_capacity(32),
+            taken: DashMap::with_capacity(32),
             generator,
             len: AtomicUsize::new(0),
             capacity_limit,
@@ -205,6 +210,7 @@ impl MappingStore {
     ) -> Self {
         Self {
             forward: DashMap::with_capacity(32),
+            taken: DashMap::with_capacity(32),
             generator,
             len: AtomicUsize::new(0),
             capacity_limit,
@@ -317,8 +323,7 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     was_inserted = true;
-                    let val = self.generator.generate(category, original);
-                    (CompactString::new(val), insertion_index)
+                    (self.claim_replacement(category, original), insertion_index)
                 })
                 .value()
                 .0
@@ -337,8 +342,7 @@ impl MappingStore {
                 .entry(ZeroizingString(original.to_owned()))
                 .or_insert_with(|| {
                     let insertion_index = self.len.fetch_add(1, Ordering::AcqRel);
-                    let val = self.generator.generate(category, original);
-                    (CompactString::new(val), insertion_index)
+                    (self.claim_replacement(category, original), insertion_index)
                 })
                 .value()
                 .0
@@ -346,6 +350,44 @@ impl MappingStore {
 
             Ok(result)
         }
+    }
+
+    /// Generate a replacement for `original` that no other value of
+    /// `category` holds, and record it as taken.
+    ///
+    /// Asks the generator for successive attempts until a candidate is free
+    /// (see [`ReplacementGenerator::generate_attempt`]). The first attempt is
+    /// the ordinary replacement, so output only changes for values that
+    /// would otherwise collide. Claiming is one atomic set insert, so two
+    /// threads can never both take the same candidate.
+    fn claim_replacement(&self, category: &Category, original: &str) -> CompactString {
+        /// Far past what the built-in generators need (their widened tokens
+        /// carry 64 bits); only a degenerate custom generator gets here.
+        const MAX_ATTEMPTS: u32 = 64;
+        let taken = self.taken_set(category);
+        let mut candidate = CompactString::default();
+        for attempt in 0..=MAX_ATTEMPTS {
+            candidate =
+                CompactString::new(self.generator.generate_attempt(category, original, attempt));
+            if taken.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
+        // Every attempt clashed: keep the last candidate rather than fail
+        // the run. Unreachable with the built-in generators.
+        candidate
+    }
+
+    fn taken_set(&self, category: &Category) -> Arc<DashSet<CompactString>> {
+        if let Some(set) = self.taken.get(category) {
+            return Arc::clone(set.value());
+        }
+        Arc::clone(
+            self.taken
+                .entry(category.clone())
+                .or_insert_with(|| Arc::new(DashSet::new()))
+                .value(),
+        )
     }
 
     /// Look up an existing forward mapping without creating one.
@@ -422,6 +464,7 @@ impl MappingStore {
         // last clone drops, but clear() is intended for post-run teardown
         // only, so no concurrent access should be in flight.
         self.forward.clear();
+        self.taken.clear();
         self.len.store(0, Ordering::Release);
     }
 
@@ -611,6 +654,59 @@ mod tests {
             .unwrap();
         assert_ne!(s1, s2);
         assert_eq!(store.len(), 2);
+    }
+
+    /// A generator whose attempt-0 output is the same for every value.
+    struct ConstantGenerator;
+    impl ReplacementGenerator for ConstantGenerator {
+        fn generate(&self, _category: &Category, _original: &str) -> String {
+            "3".to_string()
+        }
+    }
+
+    #[test]
+    fn colliding_replacements_are_disambiguated() {
+        // Uses the trait's default attempts: "3", then "3-1", "3-2", ...
+        let store = MappingStore::new(Arc::new(ConstantGenerator), None);
+        let a = store.get_or_insert(&Category::Phone, "{").unwrap();
+        let b = store.get_or_insert(&Category::Phone, "\"").unwrap();
+        let c = store.get_or_insert(&Category::Phone, "x").unwrap();
+        assert_eq!(a, "3", "the first value keeps the ordinary replacement");
+        assert_ne!(a, b);
+        assert_ne!(b, c);
+        assert_ne!(a, c);
+        // Lookups stay consistent after disambiguation.
+        assert_eq!(store.get_or_insert(&Category::Phone, "\"").unwrap(), b);
+    }
+
+    #[test]
+    fn same_replacement_allowed_across_categories() {
+        // Uniqueness is per category; other categories are domain-separated.
+        let store = MappingStore::new(Arc::new(ConstantGenerator), None);
+        let a = store.get_or_insert(&Category::Phone, "one").unwrap();
+        let b = store.get_or_insert(&Category::Email, "two").unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn colliding_replacements_disambiguated_under_capacity_limit() {
+        let store = MappingStore::new(Arc::new(ConstantGenerator), Some(10));
+        let a = store.get_or_insert(&Category::Phone, "a").unwrap();
+        let b = store.get_or_insert(&Category::Phone, "b").unwrap();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn short_values_never_share_a_replacement() {
+        // Every one-character value of a category: same-length outputs run
+        // out (16 hex characters for non-digits), so later ones widen.
+        let store = hmac_store(None);
+        let mut seen = std::collections::HashSet::new();
+        for b in 0x21u8..0x7f {
+            let v = (b as char).to_string();
+            let out = store.get_or_insert(&Category::Phone, &v).unwrap();
+            assert!(seen.insert(out.clone()), "duplicate replacement {out}");
+        }
     }
 
     #[test]

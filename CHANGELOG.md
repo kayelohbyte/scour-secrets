@@ -50,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Two values never share a replacement.** Length-preserving replacements
+  of short values have few possible outputs (a one-character value has 16),
+  so two different values of one category could get the same placeholder.
+  The mapping store now checks every new replacement against the ones it
+  has handed out and asks the generator for another candidate on a clash:
+  first at the same length, then a longer `__SANITIZED_<hex>__` token.
+  Values that did not clash keep exactly the replacement they had.
+  `ReplacementGenerator` gains `generate_attempt`, with a default.
 - **`--strict` and `--max-structured-size` apply inside archives.** Both
   were ignored for archive entries: a malformed entry was always sanitized
   by the fallback scanner, and entries were parsed up to the fixed 256 MiB

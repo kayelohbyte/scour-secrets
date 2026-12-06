@@ -167,8 +167,9 @@ impl StrategyGenerator {
         Self { strategy, mode }
     }
 
-    /// Produce 32 bytes of entropy for `(category, original)`.
-    fn entropy(&self, category: &Category, original: &str) -> [u8; 32] {
+    /// Produce 32 bytes of entropy for `(category, original)`, or for a
+    /// collision-retry `attempt` (0 = the first candidate, unchanged).
+    fn entropy(&self, category: &Category, original: &str, attempt: u32) -> [u8; 32] {
         match &self.mode {
             EntropyMode::Deterministic { key } => {
                 type HmacSha256 = Hmac<Sha256>;
@@ -177,6 +178,10 @@ impl StrategyGenerator {
                 mac.update(tag.as_bytes());
                 mac.update(b"\x00");
                 mac.update(original.as_bytes());
+                if attempt > 0 {
+                    mac.update(b"\x00attempt");
+                    mac.update(&attempt.to_le_bytes());
+                }
                 let result = mac.finalize();
                 let mut out = [0u8; 32];
                 out.copy_from_slice(&result.into_bytes());
@@ -199,8 +204,21 @@ impl StrategyGenerator {
 
 impl ReplacementGenerator for StrategyGenerator {
     fn generate(&self, category: &Category, original: &str) -> String {
-        let entropy = self.entropy(category, original);
+        let entropy = self.entropy(category, original, 0);
         self.strategy.replace(category, original, &entropy)
+    }
+
+    /// Fresh entropy per attempt for the first
+    /// [`SAME_LENGTH_ATTEMPTS`](crate::generator::SAME_LENGTH_ATTEMPTS)
+    /// retries (a strategy may still map them to one output), then the
+    /// attempt-0 replacement with a `-<attempt>` suffix, which is always new.
+    fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
+        if attempt <= crate::generator::SAME_LENGTH_ATTEMPTS {
+            let entropy = self.entropy(category, original, attempt);
+            self.strategy.replace(category, original, &entropy)
+        } else {
+            format!("{}-{attempt}", self.generate(category, original))
+        }
     }
 }
 
