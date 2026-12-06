@@ -3,8 +3,8 @@
 //! Covers:
 //! - Default preset (balanced) generates a YAML file with pattern entries
 //! - Named presets (balanced, aggressive, web, k8s, database, aws) generate preset-specific files
-//! - Refusing to overwrite an existing file without `--overwrite`
-//! - `--overwrite` replaces an existing file
+//! - Refusing to overwrite an existing file without `--force`
+//! - `--force` replaces an existing file
 //! - The generated template is accepted by a scour-secrets run
 
 use std::fs;
@@ -162,7 +162,7 @@ fn template_fails_without_overwrite_when_file_exists() {
     let out2 = run_template(&["-o", out_path.to_str().unwrap()]);
     assert!(
         !out2.status.success(),
-        "expected failure when file already exists without --overwrite"
+        "expected failure when file already exists without --force"
     );
 }
 
@@ -173,7 +173,7 @@ fn template_overwrite_flag_replaces_existing_file() {
 
     fs::write(&out_path, b"dummy content that should be replaced\n").unwrap();
 
-    let out = run_template(&["-o", out_path.to_str().unwrap(), "--overwrite"]);
+    let out = run_template(&["-o", out_path.to_str().unwrap(), "--force"]);
 
     assert!(out.status.success(), "stderr: {}", stderr(&out));
 

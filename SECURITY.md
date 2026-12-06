@@ -445,7 +445,7 @@ Two related persistence notes:
 - **Structured handoff** (`--profile`): discovered original values are
   appended to your secrets file as detection patterns — written `0600`,
   re-encrypted when the file is encrypted, originals only (never the
-  replacements, so no mapping exists). Disable with `--no-structured-handoff`.
+  replacements, so no mapping exists). Disable with `--no-write-back`.
 - **Deterministic mode**: anyone holding the password **and** the per-install
   seed salt can confirm guesses against sanitized output (see §4 and §8).
   Treat the salt file like a key file.

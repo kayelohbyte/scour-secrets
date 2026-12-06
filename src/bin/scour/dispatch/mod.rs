@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn save_discovered_secrets_skips_patterns_in_skip_set() {
-        // With --handoff-file, values the shared secrets file already records
+        // With --discovered-file, values the shared secrets file already records
         // as literals arrive via the skip set and must not be duplicated into
         // the overlay; genuinely new values still land there.
         let dir = tempfile::tempdir().unwrap();

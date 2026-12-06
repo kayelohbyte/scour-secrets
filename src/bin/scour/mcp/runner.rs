@@ -160,7 +160,7 @@ pub(crate) async fn run_cli(
 }
 
 /// Encode test values for the CLI's stdin line protocol (`test-pattern` and
-/// `allow-test` read one value per line). A value with a newline would split
+/// `test-allow` read one value per line). A value with a newline would split
 /// into several, and the CLI drops empty lines, so both are rejected.
 pub(crate) fn encode_stdin_values(values: &[String]) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut out = Zeroizing::new(Vec::new());

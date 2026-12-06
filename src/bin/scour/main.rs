@@ -134,7 +134,7 @@ fn run() -> Result<(), (String, i32)> {
         Some(SubCommand::Decrypt(args)) => return crypto::run_decrypt(args),
         Some(SubCommand::Apps(args)) => return apps::run_apps(args),
         Some(SubCommand::Template(args)) => return commands::run_template(args),
-        Some(SubCommand::AllowTest(args)) => return commands::run_allow_test(args),
+        Some(SubCommand::TestAllow(args)) => return commands::run_test_allow(args),
         Some(SubCommand::InstallHook(args)) => return hooks::run_install_hook(args),
         Some(SubCommand::InitHook(args)) => return config::run_init(args),
         Some(SubCommand::ShowConfig) => return config::run_show_config(),
@@ -308,6 +308,50 @@ mod tests {
         ] {
             let err = Cli::try_parse_from(argv).unwrap_err();
             assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
+    }
+
+    #[test]
+    fn renamed_flags_drop_their_old_spelling() {
+        use clap::error::ErrorKind;
+        let rejected: [(&[&str], ErrorKind); 5] = [
+            (
+                &["test-pattern", "-P", "x", "v"],
+                ErrorKind::UnknownArgument,
+            ),
+            (&["template", "--overwrite"], ErrorKind::UnknownArgument),
+            (
+                &["in.txt", "--no-structured-handoff"],
+                ErrorKind::UnknownArgument,
+            ),
+            (
+                &["in.txt", "--handoff-file", "o.yaml"],
+                ErrorKind::UnknownArgument,
+            ),
+            (&["in.txt", "--quick", "x"], ErrorKind::UnknownArgument),
+        ];
+        for (args, kind) in rejected {
+            let argv = std::iter::once("scour-secrets").chain(args.iter().copied());
+            let err = Cli::try_parse_from(argv).unwrap_err();
+            assert_eq!(err.kind(), kind, "{args:?}");
+        }
+        // `allow-test` is no longer a subcommand, so it parses as an input
+        // path (and the run then fails with "input path not found").
+        let cli = Cli::try_parse_from(["scour-secrets", "allow-test", "--allow", "x"]).unwrap();
+        assert!(cli.command.is_none());
+        assert_eq!(cli.input, [PathBuf::from("allow-test")]);
+
+        let accepted: [&[&str]; 6] = [
+            &["test-pattern", "-e", "x", "v"],
+            &["template", "-f"],
+            &["test-allow", "--allow", "x"],
+            &["in.txt", "--no-write-back"],
+            &["in.txt", "--discovered-file", "o.yaml"],
+            &["in.txt", "--extra-pattern", "x"],
+        ];
+        for args in accepted {
+            let argv = std::iter::once("scour-secrets").chain(args.iter().copied());
+            Cli::try_parse_from(argv).unwrap_or_else(|e| panic!("{args:?}: {e}"));
         }
     }
 

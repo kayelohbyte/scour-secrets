@@ -11,7 +11,7 @@ use scour_secrets::{
 
 use crate::apps::load_app_bundle;
 use crate::cli_args::{
-    AllowTestArgs, Cli, ScanArgs, TemplateArgs, TestPatternArgs, DEFAULT_MAX_STRUCTURED_FILE_SIZE,
+    Cli, ScanArgs, TemplateArgs, TestAllowArgs, TestPatternArgs, DEFAULT_MAX_STRUCTURED_FILE_SIZE,
     DEFAULT_PROGRESS_INTERVAL_MS,
 };
 use crate::crypto::{prompt_password, read_password_file};
@@ -59,8 +59,8 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         deterministic: false,
         seed_salt_file: None,
         randomize_length: false,
-        no_structured_handoff: true,
-        handoff_file: None,
+        no_write_back: true,
+        discovered_file: None,
         no_field_signal: false,
         no_baseline: args.no_baseline,
         include_binary: args.include_binary,
@@ -97,7 +97,7 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         llm_endpoint: None,
         llm_model: None,
         llm_key: None,
-        quick: vec![],
+        extra_pattern: vec![],
         app: args.app.clone(),
         allow: args.allow.clone(),
         findings: if args.findings {
@@ -356,7 +356,7 @@ pub(crate) fn run_test_pattern(args: &TestPatternArgs) -> Result<(), (String, i3
     }
 }
 
-pub(crate) fn run_allow_test(args: &AllowTestArgs) -> Result<(), (String, i32)> {
+pub(crate) fn run_test_allow(args: &TestAllowArgs) -> Result<(), (String, i32)> {
     use scour_secrets::allowlist::AllowlistMatcher;
 
     let result = AllowlistMatcher::new(args.allow.clone());
@@ -428,7 +428,7 @@ pub(crate) fn run_allow_test(args: &AllowTestArgs) -> Result<(), (String, i32)> 
         };
         match serde_json::to_string_pretty(&out) {
             Ok(json) => println!("{}", json),
-            Err(e) => eprintln!("allow-test: failed to serialize JSON output: {e}"),
+            Err(e) => eprintln!("test-allow: failed to serialize JSON output: {e}"),
         }
     } else {
         for r in &results {
@@ -453,10 +453,10 @@ pub(crate) fn run_template(args: &TemplateArgs) -> Result<(), (String, i32)> {
         .clone()
         .unwrap_or_else(|| PathBuf::from(format!("secrets.template.{}.yaml", args.preset)));
 
-    if output_path.exists() && !args.overwrite {
+    if output_path.exists() && !args.force {
         return Err((
             format!(
-                "{} already exists — use --overwrite to replace it",
+                "{} already exists — use --force to replace it",
                 output_path.display()
             ),
             1,

@@ -20,7 +20,7 @@ pub(super) struct SecretsWriteback {
     pub(super) was_encrypted: bool,
     pub(super) format: Option<SecretsFormat>,
     /// `kind: literal` patterns already in the loaded secrets file; skipped
-    /// when the write-back is redirected to a `--handoff-file` overlay.
+    /// when the write-back is redirected to a `--discovered-file` overlay.
     pub(super) base_literal_patterns: std::collections::HashSet<String>,
 }
 
@@ -33,17 +33,17 @@ pub(super) fn write_run_output(
     entropy_histogram_acc: Option<Arc<Mutex<Vec<EntropyBuckets>>>>,
     writeback: SecretsWriteback,
 ) -> Result<(), (String, i32)> {
-    if !cli.no_structured_handoff && !profiles.is_empty() {
+    if !cli.no_write_back && !profiles.is_empty() {
         // A handoff overlay takes the write-back instead of the secrets file,
         // keeping a shared (committed) secrets file immutable. The overlay is
         // always plaintext; values the shared file already records as literals
         // are skipped so the overlay holds only genuinely new discoveries.
-        let redirected = cli.handoff_file.is_some() && cli.handoff_file != cli.secrets_file;
+        let redirected = cli.discovered_file.is_some() && cli.discovered_file != cli.secrets_file;
         let (save_path, password, was_encrypted, format, skip) = if redirected {
             let path = cli
-                .handoff_file
+                .discovered_file
                 .as_ref()
-                .expect("checked: handoff_file is set");
+                .expect("checked: discovered_file is set");
             (
                 Some(path),
                 None,

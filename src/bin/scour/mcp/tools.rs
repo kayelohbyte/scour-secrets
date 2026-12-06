@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 type ToolResult<T> = Result<T, String>;
 
-const NO_STRUCTURED_HANDOFF: &str = "--no-structured-handoff";
+const NO_WRITE_BACK: &str = "--no-write-back";
 
 fn s(v: &str) -> String {
     v.to_string()
@@ -346,7 +346,7 @@ pub(crate) async fn sanitize(cfg: &Config, mut p: SanitizeParams) -> ToolResult<
         || p.app.len() == 1
         || !p.patterns.is_empty();
     if p.no_structured_handoff || (p.profile.is_some() && !has_write_back_target) {
-        args.push(s(NO_STRUCTURED_HANDOFF));
+        args.push(s(NO_WRITE_BACK));
     }
     if let Some(f) = p.format {
         args.extend([s("--format"), s(f.flag_value())]);
@@ -644,7 +644,7 @@ pub(crate) async fn scan(cfg: &Config, p: ScanParams) -> ToolResult<Value> {
         s("--dry-run"),
         s("--report"),
         report_path.to_string_lossy().into_owned(),
-        s(NO_STRUCTURED_HANDOFF),
+        s(NO_WRITE_BACK),
     ];
     if let Some(f) = p.format {
         args.extend([s("--format"), s(f.flag_value())]);
@@ -794,12 +794,12 @@ pub(crate) async fn test_allowlist(cfg: &Config, p: TestAllowlistParams) -> Tool
     if p.values.is_empty() {
         return Err("at least one value is required".into());
     }
-    let mut args = vec![s("allow-test"), s("--json")];
+    let mut args = vec![s("test-allow"), s("--json")];
     push_list(&mut args, "--allow", &p.patterns, "allow pattern")?;
     // Values go through stdin, never argv: they may be real secrets.
     let stdin = encode_stdin_values(&p.values)?;
     let r = run_cli(cfg, &args, Some(&stdin), None).await?.ok()?;
-    serde_json::from_str(&r.stdout).map_err(|e| format!("unexpected allow-test output: {e}"))
+    serde_json::from_str(&r.stdout).map_err(|e| format!("unexpected test-allow output: {e}"))
 }
 
 /// The `test_pattern` tool.
@@ -863,7 +863,7 @@ pub(crate) async fn init(cfg: &Config, p: InitParams) -> ToolResult<(String, Sec
         args.push(s(preset.as_str()));
     }
     if p.overwrite {
-        args.push(s("--overwrite"));
+        args.push(s("--force"));
     }
     run_cli(cfg, &args, None, None).await?.ok()?;
     // The CLI's default preset.
@@ -932,7 +932,7 @@ pub(crate) async fn build_secrets(
             p.output_path.clone(),
         ];
         if p.overwrite {
-            args.push(s("--overwrite"));
+            args.push(s("--force"));
         }
         let r = run_cli(cfg, &args, None, None).await?;
         if r.code != 0 {

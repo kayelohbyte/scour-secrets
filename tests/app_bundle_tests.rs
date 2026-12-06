@@ -1,4 +1,4 @@
-//! Integration tests for the `--app` flag in the main sanitize flow and `--no-structured-handoff`.
+//! Integration tests for the `--app` flag in the main sanitize flow and `--no-write-back`.
 
 // Fixture tarballs are built with the optional `tar`/`flate2` deps.
 #![cfg(feature = "archive")]
@@ -158,11 +158,11 @@ fn app_bundle_unknown_name_fails() {
     );
 }
 
-/// 4. --no-structured-handoff suppresses writing of any discovered-secrets file.
+/// 4. --no-write-back suppresses writing of any discovered-secrets file.
 ///    With no -s flag, the tool should not write a scour-secrets-discovered.yaml
 ///    (or any similar auto-save file) into the working directory.
 #[test]
-fn no_structured_handoff_does_not_write_discovered_file() {
+fn no_write_back_does_not_write_discovered_file() {
     let dir = tempdir().unwrap();
     let profile = write_kv_profile(dir.path(), "profile.json");
     let input = write_cfg_input(dir.path(), "input.cfg");
@@ -173,7 +173,7 @@ fn no_structured_handoff_does_not_write_discovered_file() {
             input.to_str().unwrap(),
             "--profile",
             profile.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ])
@@ -185,22 +185,22 @@ fn no_structured_handoff_does_not_write_discovered_file() {
 
     assert!(
         out.status.success(),
-        "expected exit 0 with --profile --no-structured-handoff; stderr: {}",
+        "expected exit 0 with --profile --no-write-back; stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 
     // No scour-secrets-discovered.yaml (or similar) should have been created in the
-    // temp dir since no --secrets-file was supplied and --no-structured-handoff is set.
+    // temp dir since no --secrets-file was supplied and --no-write-back is set.
     assert!(
         !dir.path().join("scour-secrets-discovered.yaml").exists(),
-        "scour-secrets-discovered.yaml should not be written when --no-structured-handoff is set"
+        "scour-secrets-discovered.yaml should not be written when --no-write-back is set"
     );
 }
 
-/// 5. --no-structured-handoff with an existing secrets file leaves that file
+/// 5. --no-write-back with an existing secrets file leaves that file
 ///    byte-for-byte identical after the run.
 #[test]
-fn no_structured_handoff_with_secrets_file_does_not_mutate_secrets_file() {
+fn no_write_back_with_secrets_file_does_not_mutate_secrets_file() {
     let dir = tempdir().unwrap();
     let profile = write_kv_profile(dir.path(), "profile.json");
     let input = write_cfg_input(dir.path(), "input.cfg");
@@ -217,7 +217,7 @@ fn no_structured_handoff_with_secrets_file_does_not_mutate_secrets_file() {
             profile.to_str().unwrap(),
             "-s",
             secrets.to_str().unwrap(),
-            "--no-structured-handoff",
+            "--no-write-back",
             "-o",
             output.to_str().unwrap(),
         ])
@@ -235,7 +235,7 @@ fn no_structured_handoff_with_secrets_file_does_not_mutate_secrets_file() {
     let after_content = fs::read(&secrets).unwrap();
     assert_eq!(
         original_content, after_content,
-        "secrets file content should be unchanged when --no-structured-handoff is set"
+        "secrets file content should be unchanged when --no-write-back is set"
     );
 }
 
@@ -2594,7 +2594,7 @@ fn patroni_and_ntpq_fqdns_scrubbed() {
 }
 
 /// Multi-app runs have no overlay target, so dropped discoveries must be
-/// surfaced with a warning pointing at --handoff-file — and stay quiet once
+/// surfaced with a warning pointing at --discovered-file — and stay quiet once
 /// a handoff file is given.
 #[test]
 fn multi_app_without_handoff_warns_about_dropped_discoveries() {
@@ -2636,10 +2636,10 @@ fn multi_app_without_handoff_warns_about_dropped_discoveries() {
 
     let _ = fs::remove_file(&output);
     let handoff = dir.path().join("handoff.yaml");
-    let stderr = run(&["--handoff-file", handoff.to_str().unwrap()]);
+    let stderr = run(&["--discovered-file", handoff.to_str().unwrap()]);
     assert!(
         !stderr.contains("will not be persisted"),
-        "warning must not fire when --handoff-file is given; stderr:\n{stderr}"
+        "warning must not fire when --discovered-file is given; stderr:\n{stderr}"
     );
 }
 

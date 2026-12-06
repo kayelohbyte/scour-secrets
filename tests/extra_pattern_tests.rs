@@ -1,9 +1,9 @@
-//! Integration tests for the `--quick` flag.
+//! Integration tests for the `--extra-pattern` flag.
 //!
 //! Covers:
 //! - Literal values are redacted
 //! - Multiple comma-separated literals in one flag
-//! - Multiple --quick flags accumulate
+//! - Multiple --extra-pattern flags accumulate
 //! - regex: prefix matches by pattern
 //! - Combines correctly with a secrets file (additive, not replacing)
 //! - Works with no secrets file (defaults still load)
@@ -48,7 +48,7 @@ fn empty_secrets(dir: &std::path::Path) -> std::path::PathBuf {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_literal_is_redacted() {
+fn extra_pattern_literal_is_redacted() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
 
@@ -57,7 +57,7 @@ fn quick_literal_is_redacted() {
             "-",
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "supersecret",
         ],
         b"value: supersecret end",
@@ -75,7 +75,7 @@ fn quick_literal_is_redacted() {
 }
 
 #[test]
-fn quick_comma_separated_both_redacted() {
+fn extra_pattern_comma_separated_both_redacted() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
 
@@ -84,7 +84,7 @@ fn quick_comma_separated_both_redacted() {
             "-",
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "tok-aaa,tok-bbb",
         ],
         b"first=tok-aaa second=tok-bbb",
@@ -102,7 +102,7 @@ fn quick_comma_separated_both_redacted() {
 }
 
 #[test]
-fn quick_repeated_flags_accumulate() {
+fn extra_pattern_repeated_flags_accumulate() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
 
@@ -111,9 +111,9 @@ fn quick_repeated_flags_accumulate() {
             "-",
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "alpha-secret",
-            "--quick",
+            "--extra-pattern",
             "beta-secret",
         ],
         b"a=alpha-secret b=beta-secret",
@@ -135,7 +135,7 @@ fn quick_repeated_flags_accumulate() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_regex_prefix_matches_by_pattern() {
+fn extra_pattern_regex_prefix_matches_by_pattern() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
 
@@ -144,7 +144,7 @@ fn quick_regex_prefix_matches_by_pattern() {
             "-",
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             r"regex:tok-[A-Za-z0-9]{8}",
         ],
         b"token tok-AbCd1234 safe",
@@ -162,7 +162,7 @@ fn quick_regex_prefix_matches_by_pattern() {
 }
 
 #[test]
-fn quick_regex_does_not_match_different_value() {
+fn extra_pattern_regex_does_not_match_different_value() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
 
@@ -171,7 +171,7 @@ fn quick_regex_does_not_match_different_value() {
             "-",
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             r"regex:tok-[A-Za-z0-9]{8}",
         ],
         b"tok-short",
@@ -191,9 +191,9 @@ fn quick_regex_does_not_match_different_value() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_is_additive_with_secrets_file() {
+fn extra_pattern_is_additive_with_secrets_file() {
     let dir = tempdir().unwrap();
-    // secrets file catches "file-secret"; --quick catches "quick-secret"
+    // secrets file catches "file-secret"; --extra-pattern catches "quick-secret"
     let secrets = dir.path().join("secrets.yaml");
     fs::write(
         &secrets,
@@ -206,7 +206,7 @@ fn quick_is_additive_with_secrets_file() {
             "-",
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "quick-secret",
         ],
         b"a=file-secret b=quick-secret",
@@ -219,7 +219,7 @@ fn quick_is_additive_with_secrets_file() {
     );
     assert!(
         !s.contains("quick-secret"),
-        "--quick pattern should fire too; got: {s}"
+        "--extra-pattern pattern should fire too; got: {s}"
     );
 }
 
@@ -228,18 +228,18 @@ fn quick_is_additive_with_secrets_file() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_works_without_secrets_file() {
-    // --quick with no -s: default balanced patterns load + the quick literal.
-    // The Anthropic key format is caught by defaults; the custom literal by --quick.
+fn extra_pattern_works_without_secrets_file() {
+    // --extra-pattern with no -s: default balanced patterns load + the extra literal.
+    // The Anthropic key format is caught by defaults; the custom literal by --extra-pattern.
     let out = run_stdin(
-        &["-", "--quick", "my-one-off-value"],
+        &["-", "--extra-pattern", "my-one-off-value"],
         b"custom my-one-off-value end",
     );
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     let s = stdout(&out);
     assert!(
         !s.contains("my-one-off-value"),
-        "--quick literal should be redacted without a secrets file; got: {s}"
+        "--extra-pattern literal should be redacted without a secrets file; got: {s}"
     );
 }
 
@@ -248,7 +248,7 @@ fn quick_works_without_secrets_file() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_empty_pattern_is_rejected() {
+fn extra_pattern_empty_pattern_is_rejected() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
     let input = dir.path().join("in.txt");
@@ -259,7 +259,7 @@ fn quick_empty_pattern_is_rejected() {
             input.to_str().unwrap(),
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "",
         ])
         .env("SCOUR_SECRETS_LOG", "error")
@@ -267,7 +267,7 @@ fn quick_empty_pattern_is_rejected() {
         .output()
         .unwrap();
 
-    assert!(!out.status.success(), "empty --quick should fail");
+    assert!(!out.status.success(), "empty --extra-pattern should fail");
     assert!(
         stderr(&out).contains("empty"),
         "error should mention empty; got: {}",
@@ -276,7 +276,7 @@ fn quick_empty_pattern_is_rejected() {
 }
 
 #[test]
-fn quick_empty_regex_prefix_is_rejected() {
+fn extra_pattern_empty_regex_prefix_is_rejected() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
     let input = dir.path().join("in.txt");
@@ -287,7 +287,7 @@ fn quick_empty_regex_prefix_is_rejected() {
             input.to_str().unwrap(),
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "regex:",
         ])
         .env("SCOUR_SECRETS_LOG", "error")
@@ -308,7 +308,7 @@ fn quick_empty_regex_prefix_is_rejected() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_multiple_invalid_patterns_all_reported() {
+fn extra_pattern_multiple_invalid_patterns_all_reported() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
     let input = dir.path().join("in.txt");
@@ -319,9 +319,9 @@ fn quick_multiple_invalid_patterns_all_reported() {
             input.to_str().unwrap(),
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "regex:(unclosed-first",
-            "--quick",
+            "--extra-pattern",
             "regex:(unclosed-second",
         ])
         .env("SCOUR_SECRETS_LOG", "error")
@@ -345,7 +345,7 @@ fn quick_multiple_invalid_patterns_all_reported() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_labels_never_contain_the_pattern() {
+fn extra_pattern_labels_never_contain_the_pattern() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
     let report_path = dir.path().join("report.json");
@@ -357,7 +357,7 @@ fn quick_labels_never_contain_the_pattern() {
             "-s",
             secrets.to_str().unwrap(),
             "--dry-run",
-            "--quick",
+            "--extra-pattern",
             "tok-abc123,regex:SK-[A-Z]{8}",
             "--report",
             report_path.to_str().unwrap(),
@@ -384,8 +384,8 @@ fn quick_labels_never_contain_the_pattern() {
             "{name} leaks the regex:\n{text}"
         );
     }
-    assert!(report.contains("\"quick:1\""), "got:\n{report}");
-    assert!(report.contains("\"quick:2\""), "got:\n{report}");
+    assert!(report.contains("\"extra-pattern:1\""), "got:\n{report}");
+    assert!(report.contains("\"extra-pattern:2\""), "got:\n{report}");
 }
 
 // ---------------------------------------------------------------------------
@@ -393,7 +393,7 @@ fn quick_labels_never_contain_the_pattern() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_deterministic_produces_stable_replacement() {
+fn extra_pattern_deterministic_produces_stable_replacement() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
 
@@ -404,7 +404,7 @@ fn quick_deterministic_produces_stable_replacement() {
                 "-",
                 "-s",
                 secrets.to_str().unwrap(),
-                "--quick",
+                "--extra-pattern",
                 "mysecret",
                 "--deterministic",
             ])
@@ -457,7 +457,7 @@ fn quick_deterministic_produces_stable_replacement() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn quick_non_matching_literal_leaves_text_unchanged() {
+fn extra_pattern_non_matching_literal_leaves_text_unchanged() {
     let dir = tempdir().unwrap();
     let secrets = empty_secrets(dir.path());
 
@@ -466,7 +466,7 @@ fn quick_non_matching_literal_leaves_text_unchanged() {
             "-",
             "-s",
             secrets.to_str().unwrap(),
-            "--quick",
+            "--extra-pattern",
             "not-in-input",
         ],
         b"hello world",

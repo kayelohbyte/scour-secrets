@@ -1,4 +1,4 @@
-//! Integration tests for the `scour-secrets allow-test` subcommand.
+//! Integration tests for the `scour-secrets test-allow` subcommand.
 
 use std::io::Write;
 use std::process::Command;
@@ -42,7 +42,7 @@ fn stderr(o: &std::process::Output) -> &str {
 #[test]
 fn exact_match_prints_checkmark() {
     let out = run(&[
-        "allow-test",
+        "test-allow",
         "--allow",
         "localhost",
         "localhost",
@@ -58,7 +58,7 @@ fn exact_match_prints_checkmark() {
 #[test]
 fn glob_suffix_match() {
     let out = run(&[
-        "allow-test",
+        "test-allow",
         "--allow",
         "*.internal",
         "db.internal",
@@ -73,7 +73,7 @@ fn glob_suffix_match() {
 #[test]
 fn multiple_patterns_show_matched_pattern() {
     let out = run(&[
-        "allow-test",
+        "test-allow",
         "--allow",
         "*.internal",
         "--allow",
@@ -92,7 +92,7 @@ fn multiple_patterns_show_matched_pattern() {
 #[test]
 fn all_blocked() {
     let out = run(&[
-        "allow-test",
+        "test-allow",
         "--allow",
         "localhost",
         "github.com",
@@ -104,7 +104,7 @@ fn all_blocked() {
 
 #[test]
 fn all_allowed() {
-    let out = run(&["allow-test", "--allow", "*", "anything", "else"]);
+    let out = run(&["test-allow", "--allow", "*", "anything", "else"]);
     assert!(out.status.success());
     assert!(stdout(&out).contains("2/2 values allowed"));
 }
@@ -116,7 +116,7 @@ fn all_allowed() {
 #[test]
 fn json_output_structure() {
     let out = run(&[
-        "allow-test",
+        "test-allow",
         "--allow",
         "*.internal",
         "--json",
@@ -149,7 +149,7 @@ fn json_output_structure() {
 
 #[test]
 fn json_all_blocked_no_pattern_field() {
-    let out = run(&["allow-test", "--allow", "localhost", "--json", "github.com"]);
+    let out = run(&["test-allow", "--allow", "localhost", "--json", "github.com"]);
     assert!(out.status.success());
     let v: serde_json::Value = serde_json::from_str(stdout(&out)).unwrap();
     let r = &v["results"][0];
@@ -165,7 +165,7 @@ fn json_all_blocked_no_pattern_field() {
 #[test]
 fn stdin_values_one_per_line() {
     let input = b"db.internal\ngithub.com\nstaging.internal\n";
-    let out = run_stdin(&["allow-test", "--allow", "*.internal"], input);
+    let out = run_stdin(&["test-allow", "--allow", "*.internal"], input);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert!(stdout(&out).contains("2/3 values allowed"));
 }
@@ -173,7 +173,7 @@ fn stdin_values_one_per_line() {
 #[test]
 fn stdin_empty_lines_are_skipped() {
     let input = b"db.internal\n\n\ngithub.com\n";
-    let out = run_stdin(&["allow-test", "--allow", "*.internal"], input);
+    let out = run_stdin(&["test-allow", "--allow", "*.internal"], input);
     assert!(out.status.success());
     // only 2 non-empty values
     assert!(stdout(&out).contains("1/2 values allowed"));
@@ -185,13 +185,13 @@ fn stdin_empty_lines_are_skipped() {
 
 #[test]
 fn missing_allow_flag_is_error() {
-    let out = run(&["allow-test", "somevalue"]);
+    let out = run(&["test-allow", "somevalue"]);
     assert!(!out.status.success());
 }
 
 #[test]
 fn no_values_and_empty_stdin_is_error() {
-    let out = run_stdin(&["allow-test", "--allow", "*.internal"], b"");
+    let out = run_stdin(&["test-allow", "--allow", "*.internal"], b"");
     assert!(!out.status.success());
     assert!(
         stderr(&out).contains("no values to test"),

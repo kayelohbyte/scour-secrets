@@ -42,6 +42,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `log_format` or `log_level` in a settings file now makes that file be
   ignored with a warning, like any other mistyped key.
 
+### Renamed
+
+These are breaking: the old spellings are gone, with no alias.
+
+- **`test-pattern -P` → `-e`** (`--pattern` is unchanged). `-P` means
+  `--password-file` everywhere else.
+- **`template --overwrite` → `--force` / `-f`**, as in every other command.
+- **`allow-test` → `test-allow`**, pairing it with `test-pattern`.
+- **`--no-structured-handoff` → `--no-write-back`** and **`--handoff-file`
+  → `--discovered-file`**, with the settings keys `no_write_back` and
+  `discovered_file`. The old settings keys are ignored. The MCP tools'
+  `no_structured_handoff` parameter keeps its name.
+- **`--quick` → `--extra-pattern`.** Report labels are
+  `extra-pattern:<position>`.
+
 ### Removed
 
 - **`--no-progress`** (default mode and `scan`), deprecated since the
@@ -55,10 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **`--quick` patterns no longer leak into reports.** Each pattern's label
+- **`--extra-pattern` (formerly `--quick`) patterns no longer leak into reports.** Each pattern's label
   was `quick:<pattern>`, so a literal secret passed to `--quick` appeared
   verbatim in the report, the findings and the run summary. Labels are now
-  `quick:<position>` (1-based, in command-line order).
+  `extra-pattern:<position>` (1-based, in command-line order).
 
 - **`scan --log-format` and `scan --log-level` now take effect**, as do
   the `log_format` and `log_level` settings-file keys; logging used to

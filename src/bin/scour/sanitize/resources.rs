@@ -18,7 +18,7 @@ struct LoadedSecrets {
     /// Extension-derived plaintext format, used so the handoff write-back
     /// preserves the file's own format instead of assuming YAML.
     format: Option<SecretsFormat>,
-    /// Pattern strings of `kind: literal` entries. When `--handoff-file`
+    /// Pattern strings of `kind: literal` entries. When `--discovered-file`
     /// redirects the write-back, these are skipped so values already recorded
     /// in the (shared, immutable) secrets file are not duplicated into the
     /// overlay.
@@ -126,7 +126,7 @@ struct HandoffOverlay {
     allow_patterns: Vec<String>,
 }
 
-/// Load the `--handoff-file` overlay as an additional pattern source.
+/// Load the `--discovered-file` overlay as an additional pattern source.
 ///
 /// Returns `Ok(None)` when no handoff file is configured, it does not exist
 /// yet (first run), or it is the same path as the secrets file (already
@@ -134,7 +134,7 @@ struct HandoffOverlay {
 /// permissions; a file that looks AES-GCM encrypted fails closed rather than
 /// being silently skipped.
 fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i32)> {
-    let path = match cli.handoff_file.as_ref() {
+    let path = match cli.discovered_file.as_ref() {
         Some(p) if Some(p) != cli.secrets_file.as_ref() => p,
         _ => return Ok(None),
     };
@@ -166,10 +166,10 @@ fn load_handoff_overlay(cli: &Cli) -> Result<Option<HandoffOverlay>, (String, i3
             )
         })?;
     for (idx, err) in &loaded.warnings {
-        warn!(handoff_file = %path.display(), entry = idx, error = %err, "handoff entry warning");
+        warn!(discovered_file = %path.display(), entry = idx, error = %err, "handoff entry warning");
     }
     info!(
-        handoff_file = %path.display(),
+        discovered_file = %path.display(),
         patterns = loaded.patterns.len(),
         "loaded handoff overlay"
     );
@@ -235,7 +235,7 @@ pub(super) struct RunResources {
     /// Extension-derived secrets file format for format-preserving write-back.
     pub(super) secrets_format: Option<SecretsFormat>,
     /// `kind: literal` pattern strings from the loaded secrets file. Passed to
-    /// the write-back as a skip set when `--handoff-file` redirects it, so the
+    /// the write-back as a skip set when `--discovered-file` redirects it, so the
     /// overlay never duplicates values the shared file already records.
     pub(super) base_literal_patterns: std::collections::HashSet<String>,
 }
@@ -288,9 +288,9 @@ pub(super) fn load_run_resources(
         all_allow_patterns.extend(overlay.allow_patterns);
     }
 
-    if !cli.quick.is_empty() {
-        let quick_entries: Vec<SecretEntry> = cli
-            .quick
+    if !cli.extra_pattern.is_empty() {
+        let extra_entries: Vec<SecretEntry> = cli
+            .extra_pattern
             .iter()
             .enumerate()
             .map(|(i, p)| {
@@ -302,17 +302,18 @@ pub(super) fn load_run_resources(
                 // Label by position, never the pattern: a literal is the
                 // secret itself, and labels reach reports, findings and the
                 // summary.
-                SecretEntry::new(pattern, kind, "auth_token").with_label(format!("quick:{}", i + 1))
+                SecretEntry::new(pattern, kind, "auth_token")
+                    .with_label(format!("extra-pattern:{}", i + 1))
             })
             .collect();
-        let (patterns, errors) = entries_to_patterns(&quick_entries);
+        let (patterns, errors) = entries_to_patterns(&extra_entries);
         if !errors.is_empty() {
             let msgs: Vec<String> = errors
                 .iter()
                 .map(|(i, e)| format!("position {i}: {e}"))
                 .collect();
             return Err((
-                format!("invalid --quick pattern(s): {}", msgs.join("; ")),
+                format!("invalid --extra-pattern pattern(s): {}", msgs.join("; ")),
                 1,
             ));
         }

@@ -71,7 +71,7 @@
 //!   (streaming) pass and future runs redact them everywhere. A plaintext
 //!   secrets file is updated in place with owner-only (0600) permissions; an
 //!   encrypted file is merged and re-encrypted, never downgraded to
-//!   plaintext. Opt out with `--no-structured-handoff`.
+//!   plaintext. Opt out with `--no-write-back`.
 //! - Nonce and salt are generated with OS CSPRNG (`rand`).
 
 use crate::category::Category;

@@ -795,10 +795,10 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
         }
     }
 
-    for (i, p) in cli.quick.iter().enumerate() {
+    for (i, p) in cli.extra_pattern.iter().enumerate() {
         let bare = p.strip_prefix("regex:").unwrap_or(p.as_str());
         if bare.is_empty() {
-            return Err(format!("--quick: pattern at position {i} is empty"));
+            return Err(format!("--extra-pattern: pattern at position {i} is empty"));
         }
     }
 

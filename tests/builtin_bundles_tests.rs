@@ -36,7 +36,7 @@ fn bundle_names() -> Vec<String> {
 /// handoff so nothing is written to user config.
 fn run_app(name: &str, empty_apps_dir: &str) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
-        .args(["--app", name, "--no-structured-handoff", "-"])
+        .args(["--app", name, "--no-write-back", "-"])
         .env("SCOUR_SECRETS_LOG", "warn")
         .env("SCOUR_SECRETS_APPS_DIR", empty_apps_dir)
         .env("SCOUR_SECRETS_NO_SETTINGS", "1")

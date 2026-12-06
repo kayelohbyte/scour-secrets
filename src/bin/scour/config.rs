@@ -45,9 +45,9 @@ pub(crate) struct SanitizeConfig {
     /// every team member reproduces identical deterministic output.
     pub(crate) seed_salt_file: Option<PathBuf>,
     /// Local plaintext overlay receiving discovered-value write-back instead of
-    /// the secrets file (`--handoff-file`), relative to the config file
+    /// the secrets file (`--discovered-file`), relative to the config file
     /// location. Keeps a committed secrets file immutable; gitignore this one.
-    pub(crate) handoff_file: Option<PathBuf>,
+    pub(crate) discovered_file: Option<PathBuf>,
 
     // --- Bool scan-behavior flags ----------------------------------------
     /// HMAC-deterministic replacements (`--deterministic`). Requires a password
@@ -57,8 +57,8 @@ pub(crate) struct SanitizeConfig {
     pub(crate) fail_on_match: Option<bool>,
     /// Abort on the first processing error (`--strict`).
     pub(crate) strict: Option<bool>,
-    /// Suppress structured-to-scanner value handoff (`--no-structured-handoff`).
-    pub(crate) no_structured_handoff: Option<bool>,
+    /// Do not write discovered field values back for later runs (`--no-write-back`).
+    pub(crate) no_write_back: Option<bool>,
     /// Disable the field-name signal heuristic (`--no-field-signal`).
     pub(crate) no_field_signal: Option<bool>,
     /// Bypass all structured processors, streaming scanner only (`--force-text`).
@@ -240,8 +240,8 @@ pub(crate) const SETTINGS_TEMPLATE: &str = "\
 # Abort on the first processing error (--strict).
 # strict: false
 
-# Suppress the structured-to-scanner value handoff (--no-structured-handoff).
-# no_structured_handoff: false
+# Do not write discovered field values back for later runs (--no-write-back).
+# no_write_back: false
 
 # Disable the field-name signal heuristic (--no-field-signal).
 # no_field_signal: false
@@ -377,7 +377,7 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
         println!(
             "  --app runs persist discovered values into <app>/discovered.yaml (the\n\
              \x20 bundle's secrets.yaml is never machine-mutated) so later runs\n\
-             \x20 re-redact them; pass --no-structured-handoff to skip the write-back."
+             \x20 re-redact them; pass --no-write-back to skip the write-back."
         );
     }
 
@@ -442,12 +442,16 @@ fn show_config_fields(cfg: &SanitizeConfig, config_dir: Option<&Path>) {
         opt("encrypted_secrets:", cfg.encrypted_secrets);
         path_field("profile:", cfg.profile.as_deref(), config_dir);
         path_field("seed_salt_file:", cfg.seed_salt_file.as_deref(), config_dir);
-        path_field("handoff_file:", cfg.handoff_file.as_deref(), config_dir);
+        path_field(
+            "discovered_file:",
+            cfg.discovered_file.as_deref(),
+            config_dir,
+        );
     }
     opt("deterministic:", cfg.deterministic);
     opt("fail_on_match:", cfg.fail_on_match);
     opt("strict:", cfg.strict);
-    opt("no_structured_handoff:", cfg.no_structured_handoff);
+    opt("no_write_back:", cfg.no_write_back);
     opt("no_field_signal:", cfg.no_field_signal);
     opt("force_text:", cfg.force_text);
     opt("include_binary:", cfg.include_binary);
@@ -589,11 +593,11 @@ secrets_file: secrets.yaml
 encrypted_secrets: true
 profile: profile.yaml
 seed_salt_file: .seed-salt
-handoff_file: .scour-secrets.local.yaml
+discovered_file: .scour-secrets.local.yaml
 deterministic: true
 fail_on_match: true
 strict: true
-no_structured_handoff: true
+no_write_back: true
 no_field_signal: true
 force_text: true
 include_binary: true
@@ -621,13 +625,13 @@ quiet: true
         assert_eq!(cfg.profile, Some(PathBuf::from("profile.yaml")));
         assert_eq!(cfg.seed_salt_file, Some(PathBuf::from(".seed-salt")));
         assert_eq!(
-            cfg.handoff_file,
+            cfg.discovered_file,
             Some(PathBuf::from(".scour-secrets.local.yaml"))
         );
         assert_eq!(cfg.deterministic, Some(true));
         assert_eq!(cfg.fail_on_match, Some(true));
         assert_eq!(cfg.strict, Some(true));
-        assert_eq!(cfg.no_structured_handoff, Some(true));
+        assert_eq!(cfg.no_write_back, Some(true));
         assert_eq!(cfg.no_field_signal, Some(true));
         assert_eq!(cfg.force_text, Some(true));
         assert_eq!(cfg.include_binary, Some(true));

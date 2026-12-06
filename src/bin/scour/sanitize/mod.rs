@@ -150,11 +150,11 @@ pub(crate) fn run_sanitize(
             // checkout pointed at via SCOUR_SECRETS_APPS_DIR). The overlay
             // is loaded as an additional pattern source on later runs, so
             // cross-run consistency is unchanged. An explicit
-            // --handoff-file still takes precedence.
-            if !cli.no_structured_handoff
+            // --discovered-file still takes precedence.
+            if !cli.no_write_back
                 && cli.app.len() == 1
                 && cli.secrets_file.is_none()
-                && cli.handoff_file.is_none()
+                && cli.discovered_file.is_none()
             {
                 let overlay = secrets_path.with_file_name("discovered.yaml");
                 info!(
@@ -162,7 +162,7 @@ pub(crate) fn run_sanitize(
                     path = %overlay.display(),
                     "using per-app discovered overlay as write-back target"
                 );
-                cli.handoff_file = Some(overlay);
+                cli.discovered_file = Some(overlay);
             }
         }
     }
@@ -175,21 +175,21 @@ pub(crate) fn run_sanitize(
     // documented invocation and the bundles' own rules still apply.
     if cli.app.len() > 1
         && cli.secrets_file.is_none()
-        && cli.handoff_file.is_none()
-        && !cli.no_structured_handoff
+        && cli.discovered_file.is_none()
+        && !cli.no_write_back
     {
         warn!(
-            "multiple --app bundles without --secrets-file or --handoff-file: \
+            "multiple --app bundles without --secrets-file or --discovered-file: \
              values discovered by the structured pass will not be persisted \
-             for later runs — pass --handoff-file <path> to keep replacements \
+             for later runs — pass --discovered-file <path> to keep replacements \
              consistent across runs"
         );
     }
 
     if cli.profile.is_some()
         && cli.secrets_file.is_none()
-        && cli.handoff_file.is_none()
-        && !cli.no_structured_handoff
+        && cli.discovered_file.is_none()
+        && !cli.no_write_back
     {
         return Err((
             "a secrets file (or handoff file) is required when using --profile\n\
@@ -205,7 +205,7 @@ pub(crate) fn run_sanitize(
              scour-secrets --profile my.profile.yaml --secrets-file secrets.yaml [paths...]\n\
              \n\
              To keep a shared secrets file unmodified, send discoveries to a local\n\
-             overlay instead: --handoff-file .scour-secrets.local.yaml"
+             overlay instead: --discovered-file .scour-secrets.local.yaml"
                 .into(),
             1,
         ));

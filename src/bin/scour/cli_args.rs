@@ -335,14 +335,14 @@ pub(crate) struct Cli {
 
     /// Suppress writing newly-discovered field values back to the secrets file.
     #[arg(help_heading = "Secrets and keys", long)]
-    pub(crate) no_structured_handoff: bool,
+    pub(crate) no_write_back: bool,
 
     /// Write newly-discovered values to this plaintext file instead of the
     /// secrets file, and load it as an additional pattern source when it
     /// exists. Keeps a shared (committed) secrets file immutable while each
     /// user accumulates discoveries in a local, gitignored overlay.
     #[arg(help_heading = "Secrets and keys", long, value_name = "PATH")]
-    pub(crate) handoff_file: Option<PathBuf>,
+    pub(crate) discovered_file: Option<PathBuf>,
 
     /// Abort on the first error instead of skipping and continuing.
     #[arg(help_heading = "Detection", long)]
@@ -384,16 +384,16 @@ pub(crate) struct Cli {
 
     /// Add one-off literal or regex patterns for this run only (comma-separated).
     /// Prefix with `regex:` for a regex pattern; bare values are treated as literals.
-    /// To match a literal that contains a comma, repeat the flag: --quick a --quick b,c
+    /// Repeatable. Every comma splits, so put a literal that contains a comma in a secrets file.
     /// Replacements use the auth_token format (__SANITIZED_…__) regardless of value shape.
-    /// Example: --quick "tok-abc123,regex:sk-[A-Za-z0-9]{40}"
+    /// Example: --extra-pattern "tok-abc123,regex:sk-[A-Za-z0-9]{40}"
     #[arg(
         help_heading = "Detection",
         long,
         value_delimiter = ',',
         value_name = "PATTERN"
     )]
-    pub(crate) quick: Vec<String>,
+    pub(crate) extra_pattern: Vec<String>,
 
     /// Exit 2 if any matches are found. Useful in CI to fail on detected secrets.
     #[arg(help_heading = "Reports", long)]
@@ -586,8 +586,8 @@ impl Default for Cli {
             deterministic: false,
             seed_salt_file: None,
             randomize_length: false,
-            no_structured_handoff: false,
-            handoff_file: None,
+            no_write_back: false,
+            discovered_file: None,
             no_field_signal: false,
             no_baseline: false,
             include_binary: false,
@@ -621,7 +621,7 @@ impl Default for Cli {
             llm_key: None,
             app: vec![],
             allow: vec![],
-            quick: vec![],
+            extra_pattern: vec![],
             exclude_path: vec![],
             include_path: vec![],
             entropy_threshold: None,
@@ -689,16 +689,16 @@ EXAMPLES:\n  \
     /// pattern matched. Useful for verifying glob patterns before committing
     /// to a full sanitization run.
     #[command(
-        name = "allow-test",
+        name = "test-allow",
         after_help = "\
 EXAMPLES:\n  \
-  scour-secrets allow-test --allow '*.internal' db.internal github.com\n  \
-  scour-secrets allow-test --allow localhost --allow '*.internal' --allow '192.168.1.*' db.internal 192.168.1.5 8.8.8.8\n  \
-  scour-secrets allow-test --allow 'regex:^10\\.[0-9]+\\.[0-9]+\\.[0-9]+$' 10.0.0.1 192.168.1.1\n  \
-  echo -e 'db.internal\\ngithub.com\\n192.168.1.5' | scour-secrets allow-test --allow '*.internal' --allow '192.168.1.*'\n  \
-  scour-secrets allow-test --allow '*.internal' db.internal --json"
+  scour-secrets test-allow --allow '*.internal' db.internal github.com\n  \
+  scour-secrets test-allow --allow localhost --allow '*.internal' --allow '192.168.1.*' db.internal 192.168.1.5 8.8.8.8\n  \
+  scour-secrets test-allow --allow 'regex:^10\\.[0-9]+\\.[0-9]+\\.[0-9]+$' 10.0.0.1 192.168.1.1\n  \
+  echo -e 'db.internal\\ngithub.com\\n192.168.1.5' | scour-secrets test-allow --allow '*.internal' --allow '192.168.1.*'\n  \
+  scour-secrets test-allow --allow '*.internal' db.internal --json"
     )]
-    AllowTest(AllowTestArgs),
+    TestAllow(TestAllowArgs),
 
     /// Generate a starter secrets-template YAML file for a given use case.
     ///
@@ -917,12 +917,12 @@ pub(crate) struct TemplateArgs {
     pub(crate) output: Option<PathBuf>,
 
     /// Overwrite the output file if it already exists.
-    #[arg(long)]
-    pub(crate) overwrite: bool,
+    #[arg(long, short = 'f')]
+    pub(crate) force: bool,
 }
 
 #[derive(Parser, Debug)]
-pub(crate) struct AllowTestArgs {
+pub(crate) struct TestAllowArgs {
     /// Allowlist patterns to test. Supports exact strings, * glob wildcards,
     /// and regex: prefix patterns. Repeatable.
     #[arg(long = "allow", value_name = "PATTERN", required = true)]
@@ -1051,7 +1051,7 @@ pub(crate) struct TestPatternArgs {
     /// tested and each match is attributed to its pattern. Cannot be combined
     /// with --secrets-file or --app when used alone, but all three sources
     /// are additive if provided together.
-    #[arg(long = "pattern", short = 'P', value_name = "REGEX")]
+    #[arg(long = "pattern", short = 'e', value_name = "REGEX")]
     pub(crate) patterns: Vec<String>,
 
     /// Secrets file whose patterns to test (JSON / YAML / TOML).

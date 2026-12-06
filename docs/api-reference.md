@@ -223,7 +223,7 @@ The allowlist suppresses specific values from sanitization. Values that match an
 | `AllowlistMatcher::new(patterns)` | Build a **case-insensitive** matcher. Both patterns and query values are lowercased before comparison, so `"Localhost"` matches a pattern of `"localhost"` and vice-versa. This is the default for allowlists loaded from secrets files. |
 | `AllowlistMatcher::new_case_sensitive(patterns)` | Build a **case-sensitive** matcher. Use when exact-case matching is required (e.g. allowlisting a known token that must not match a differently-cased substring). |
 | `AllowlistMatcher::is_allowed(value)` | Returns `true` if `value` matches any pattern. Thread-safe; increments an internal counter. |
-| `AllowlistMatcher::match_pattern(value)` | Returns the first matching pattern string, or `None`. Useful for diagnostics (see also `scour-secrets allow-test`). |
+| `AllowlistMatcher::match_pattern(value)` | Returns the first matching pattern string, or `None`. Useful for diagnostics (see also `scour-secrets test-allow`). |
 | `AllowlistMatcher::seen_count()` | Total values allowed through since construction. |
 | `AllowlistMatcher::pattern_count()` | Number of registered patterns (exact + glob). |
 | `AllowlistMatcher::is_empty()` | `true` when no patterns are registered. |
