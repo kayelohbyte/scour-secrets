@@ -103,7 +103,7 @@ pub(crate) struct SanitizeConfig {
     pub(crate) progress_interval_ms: Option<u64>,
 
     // --- Display flags ---------------------------------------------------
-    /// Suppress all progress output (`--no-progress`).
+    /// Suppress all progress output (same as `--progress off`).
     pub(crate) no_progress: Option<bool>,
     /// Suppress non-error output (`--quiet`).
     pub(crate) quiet: Option<bool>,
@@ -312,7 +312,7 @@ pub(crate) const SETTINGS_TEMPLATE: &str = "\
 # Log level: off, error, warn (default), info, debug, trace (--log-level).
 # log_level: warn
 
-# Suppress progress output (--no-progress).
+# Suppress progress output (same as --progress off).
 # no_progress: false
 
 # Suppress non-error output entirely (--quiet).

@@ -75,10 +75,10 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         max_archive_depth: DEFAULT_ARCHIVE_DEPTH,
         log_format: args.log_format.clone(),
         log_level: args.log_level.clone(),
-        progress: if args.findings || args.no_progress {
+        progress: if args.findings {
             Some(ProgressMode::Off)
         } else {
-            None
+            args.progress
         },
         no_progress: false,
         quiet: false,

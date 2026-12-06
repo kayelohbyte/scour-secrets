@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- **`--no-progress`** (default mode and `scan`), deprecated since the
+  `--progress` flag arrived. Use `--progress off`; `scan` now accepts
+  `--progress` too. The settings-file key `no_progress` still works.
 - **The Deno MCP server (`scour-secrets-mcp`)** and its release artifacts.
   Register `scour-secrets mcp` instead: same tools and environment
   variables, minus `SCOUR_SECRETS_BIN` (the server runs its own binary).

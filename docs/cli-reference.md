@@ -262,10 +262,11 @@ scour-secrets scan [OPTIONS] [INPUT]...
 | `--findings` | Write per-file findings as NDJSON to stdout instead of human-readable log. One JSON object per file plus a summary line. Implies `--progress off`. |
 | `--threads <N>` | Worker thread count (default: auto). |
 | `--log-format <FMT>` | `human` (default) or `json`. |
+| `--progress <MODE>` | Progress display mode: `auto` (default), `on`, or `off`. |
 
 **Exit codes:** `0` = clean, `2` = matches found, `1` = error.
 
-**`--findings` flag:** writes per-file findings as NDJSON to stdout instead of human-readable log output. Each line is a self-contained JSON object — one per file, plus a summary line. Implies `--no-progress`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools.
+**`--findings` flag:** writes per-file findings as NDJSON to stdout instead of human-readable log output. Each line is a self-contained JSON object — one per file, plus a summary line. Implies `--progress off`. Compatible with `jq`, SIEM ingest, and line-oriented JSON tools.
 
 ```
 {"type":"file","file":"server.log","matches":3,"clean":false,"patterns":{"aws_access_key":2,"github_pat":1},"bytes_processed":4096}
@@ -426,7 +427,7 @@ Created by `scour-secrets init-hook`. Provides persistent defaults for CLI flags
 | `threads` | integer | auto | Worker thread count. Omit or set to `null` for auto-detect. Equivalent to `--threads`. |
 | `log_format` | string | `"human"` | Log output format: `"human"` or `"json"` for SIEM ingestion. Equivalent to `--log-format`. |
 | `log_level` | string | `"warn"` | Log verbosity: `"off"`, `"error"`, `"warn"`, `"info"`, `"debug"`, or `"trace"`. Overridden by the `SCOUR_SECRETS_LOG` env var. Equivalent to `--log-level`. |
-| `no_progress` | bool | `false` | Disable progress output. Equivalent to `--no-progress`. |
+| `no_progress` | bool | `false` | Disable progress output. Equivalent to `--progress off`. |
 | `secrets_file` | string | _(none)_ | **Project config only** — ignored in `settings.yaml`. Secrets file path, relative to the config file. Equivalent to `-s`/`--secrets-file`. |
 | `encrypted_secrets` | bool | `false` | **Project config only** — ignored in `settings.yaml`. Treat `secrets_file` as AES-256-GCM encrypted. Equivalent to `--encrypted-secrets`. |
 | `profile` | string | _(none)_ | **Project config only** — ignored in `settings.yaml`. File-type profile path, relative to the config file. Equivalent to `--profile`. |
@@ -490,7 +491,7 @@ Created by `scour-secrets init-hook`. Provides persistent defaults for CLI flags
 # Override with SCOUR_SECRETS_LOG env var.
 # log_level: warn
 
-# Disable progress output (--no-progress).
+# Disable progress output (same as --progress off).
 # no_progress: false
 ```
 
@@ -750,7 +751,6 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 | `--log-format <FMT>` | | Log output format: `human` (default) or `json`. |
 | `--progress <MODE>` | | Progress display mode: `auto`, `on`, or `off`. Default: `auto`. |
 | `--quiet` | | Suppress the post-run redaction summary and all decorative stderr output. Implies `--progress off`. Use in scripts or pipelines where only the exit code matters. |
-| `--no-progress` | | Deprecated. Use `--progress off` instead. Hidden from `--help`. |
 | `--extract-context` | | After sanitizing, scan the output for error/warning/failure keywords and embed matching lines with surrounding context in the JSON report. Each file entry in `files[]` gets its own `log_context` object. Requires `--report`. Has no effect without `--report`. For stdout paths larger than 256 MiB the flag is silently skipped (use file output and the two-pass reader path instead). |
 | `--context-lines <N>` | | Lines of context to capture before and after each keyword match when `--extract-context` is set. Default: `10`. |
 | `--context-keywords <KEYWORDS>` | | Comma-separated list of keywords to scan for when `--extract-context` is set. Merged with the built-in defaults (`error`, `failure`, `warning`, `warn`, `fatal`, `exception`, `critical`) unless `--context-keywords-replace` is also passed. Example: `--context-keywords timeout,oomkilled,backoff`. |

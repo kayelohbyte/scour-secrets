@@ -292,25 +292,15 @@ mod tests {
     }
 
     #[test]
-    fn cli_no_progress_maps_to_off() {
-        let cli = Cli::try_parse_from(["scour-secrets", "input.txt", "--no-progress"]).unwrap();
-        assert!(cli.no_progress);
-        assert_eq!(cli.effective_progress_mode(), ProgressMode::Off);
-    }
-
-    #[test]
-    fn cli_explicit_progress_takes_precedence_over_no_progress() {
-        let cli = Cli::try_parse_from([
-            "scour-secrets",
-            "input.txt",
-            "--no-progress",
-            "--progress",
-            "on",
-        ])
-        .unwrap();
-        assert!(cli.no_progress);
-        assert_eq!(cli.progress, Some(ProgressMode::On));
-        assert_eq!(cli.effective_progress_mode(), ProgressMode::On);
+    fn cli_rejects_removed_no_progress_flag() {
+        // `--no-progress` was removed; `--progress off` replaces it.
+        for argv in [
+            &["scour-secrets", "input.txt", "--no-progress"][..],
+            &["scour-secrets", "scan", "input.txt", "--no-progress"][..],
+        ] {
+            let err = Cli::try_parse_from(argv).unwrap_err();
+            assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        }
     }
 
     #[test]

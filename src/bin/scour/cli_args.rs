@@ -247,8 +247,9 @@ pub(crate) struct Cli {
     #[arg(long, value_enum, value_name = "MODE")]
     pub(crate) progress: Option<ProgressMode>,
 
-    /// Disable live progress output. Deprecated: use `--progress off` instead.
-    #[arg(long, hide = true)]
+    /// Progress off, set only by the settings-file key `no_progress`. There
+    /// is no command-line flag: use `--progress off`.
+    #[arg(skip)]
     pub(crate) no_progress: bool,
 
     /// Suppress the post-run summary and all decorative stderr output.
@@ -803,9 +804,9 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_name = "LEVEL")]
     pub(crate) log_level: Option<String>,
 
-    /// Disable progress output. Deprecated: use `--progress off` instead.
-    #[arg(long, hide = true)]
-    pub(crate) no_progress: bool,
+    /// Progress display mode: auto (default), on, or off.
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub(crate) progress: Option<ProgressMode>,
 
     /// Write findings as NDJSON to stdout instead of human-readable log output.
     /// One JSON object per file, plus a summary line. Implies --progress off.
