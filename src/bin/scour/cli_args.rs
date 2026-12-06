@@ -192,232 +192,80 @@ pub(crate) struct Cli {
     #[arg(value_name = "INPUT")]
     pub(crate) input: Vec<PathBuf>,
 
+    /// Progress off, set only by the settings-file key `no_progress`. There
+    /// is no command-line flag: use `--progress off`.
+    #[arg(skip)]
+    pub(crate) no_progress: bool,
+
     /// Output path. For a single input stream, writes to this file.
     /// For multiple inputs, this is treated as an output directory.
-    #[arg(short = 'o', long, value_name = "FILE")]
+    #[arg(
+        help_heading = "Input and output",
+        short = 'o',
+        long,
+        value_name = "FILE"
+    )]
     pub(crate) output: Option<PathBuf>,
-
-    /// Path to a secrets file. Plaintext JSON / YAML / TOML files are
-    /// loaded directly by default. Use `--encrypted-secrets` to decrypt
-    /// an AES-256-GCM encrypted file.
-    #[arg(short = 's', long = "secrets-file", value_name = "FILE")]
-    pub(crate) secrets_file: Option<PathBuf>,
-
-    /// File-type profile (JSON/YAML) for structured field sanitization. Requires --secrets-file.
-    #[arg(long = "profile", value_name = "FILE")]
-    pub(crate) profile: Option<PathBuf>,
-
-    /// Interactive password prompt for `--encrypted-secrets` (masked input).
-    #[arg(short = 'p', long)]
-    pub(crate) password: bool,
-
-    /// Read decryption password from a file (must be 0600/0400). Requires `--encrypted-secrets`.
-    #[arg(short = 'P', long = "password-file", value_name = "FILE")]
-    pub(crate) password_file: Option<PathBuf>,
-
-    /// Treat the secrets file as AES-256-GCM encrypted. Requires a password via
-    /// `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`.
-    #[arg(long)]
-    pub(crate) encrypted_secrets: bool,
 
     /// Force input format for stdin and for inputs that aren't otherwise
     /// typeable (e.g. an extensionless file). Required when reading structured
     /// data from stdin. A file whose own extension already maps to a structured
     /// format keeps that format, so this never forces an accompanying
     /// `.yaml`/`.csv`/… file to be misparsed as the stdin format.
-    #[arg(short = 'f', long, value_enum, value_name = "FMT")]
+    #[arg(
+        help_heading = "Input and output",
+        short = 'f',
+        long,
+        value_enum,
+        value_name = "FMT"
+    )]
     pub(crate) format: Option<InputFormat>,
 
     /// Scan and report matches without writing output.
-    #[arg(short = 'n', long)]
+    #[arg(help_heading = "Input and output", short = 'n', long)]
     pub(crate) dry_run: bool,
 
-    /// Exit 2 if any matches are found. Useful in CI to fail on detected secrets.
-    #[arg(long)]
-    pub(crate) fail_on_match: bool,
-
-    /// Write a report to PATH (auto-derived when omitted). See --report-format.
-    #[arg(short = 'r', long, value_name = "PATH")]
-    pub(crate) report: Option<Option<PathBuf>>,
-
-    /// Report format: json (default), sarif, or html.
-    #[arg(
-        long,
-        value_name = "FORMAT",
-        default_value = "json",
-        hide_possible_values = true
-    )]
-    pub(crate) report_format: ReportFormat,
-
-    /// Abort on the first error instead of skipping and continuing.
-    #[arg(long)]
-    pub(crate) strict: bool,
-
-    /// HMAC-deterministic replacements — identical inputs produce identical outputs across runs.
-    ///
-    /// Requires a key password (the HMAC key is derived from it via Argon2id over the
-    /// seed salt): supply it with `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`;
-    /// interactive runs prompt for it.
-    #[arg(short = 'd', long)]
-    pub(crate) deterministic: bool,
-
-    /// File holding the deterministic seed salt (SHA-256-normalized, then used as
-    /// the Argon2id seed salt).
-    /// Overrides the per-install salt and the SCOUR_SECRETS_SEED_SALT env var. Share this
-    /// file across machines to reproduce identical deterministic output for a team.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) seed_salt_file: Option<PathBuf>,
-
-    /// Draw each replacement's length independently of the original instead of
-    /// preserving it. Output stays type-valid (a number stays digits, an email
-    /// stays an email) but the length no longer leaks the original's length.
-    /// Preserved substrings (email domain, file extension, ARN/Azure segments)
-    /// are unaffected. Composes with `--deterministic`.
-    #[arg(long)]
-    pub(crate) randomize_length: bool,
-
-    /// Suppress writing newly-discovered field values back to the secrets file.
-    #[arg(long)]
-    pub(crate) no_structured_handoff: bool,
-
-    /// Write newly-discovered values to this plaintext file instead of the
-    /// secrets file, and load it as an additional pattern source when it
-    /// exists. Keeps a shared (committed) secrets file immutable while each
-    /// user accumulates discoveries in a local, gitignored overlay.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) handoff_file: Option<PathBuf>,
-
-    /// Disable automatic entropy-based flagging of sensitive-named fields (password, token, …).
-    #[arg(long)]
-    pub(crate) no_field_signal: bool,
-
-    /// Do not add the built-in baseline detectors (email, IP, UUID, home path, common tokens).
-    /// These are composed under the app/profile rules by default; pass this for app-only precision.
-    #[arg(long)]
-    pub(crate) no_baseline: bool,
-
-    /// Process entries that appear to be binary data (default: skip).
-    #[arg(long)]
-    pub(crate) include_binary: bool,
-
     /// Walk hidden files/directories during directory input (VCS dirs always skipped).
-    #[arg(long)]
+    #[arg(help_heading = "Input and output", long)]
     pub(crate) hidden: bool,
 
-    /// Flag high-entropy tokens ≥ THRESHOLD bits/char (e.g. 4.5). Off by default.
-    #[arg(long, value_name = "THRESHOLD")]
-    pub(crate) entropy_threshold: Option<f64>,
-
     /// Exclude paths matching GLOB. Repeatable. Merged with `.scour-secrets.toml` excludes.
-    #[arg(long, value_name = "GLOB", num_args = 1)]
+    #[arg(
+        help_heading = "Input and output",
+        long,
+        value_name = "GLOB",
+        num_args = 1
+    )]
     pub(crate) exclude_path: Vec<String>,
 
     /// Only process paths matching GLOB during directory walks. Exclusion wins on conflict.
-    #[arg(long, value_name = "GLOB", num_args = 1)]
+    #[arg(
+        help_heading = "Input and output",
+        long,
+        value_name = "GLOB",
+        num_args = 1
+    )]
     pub(crate) include_path: Vec<String>,
 
-    /// Skip structured processors; scan every byte with the streaming scanner only.
-    #[arg(long)]
-    pub(crate) force_text: bool,
-
-    /// Worker thread count (default: logical CPU count).
-    #[arg(long, value_name = "N")]
-    pub(crate) threads: Option<usize>,
-
-    /// Chunk size in bytes for the streaming scanner (default: 1 MiB).
-    #[arg(long, value_name = "BYTES", default_value_t = 1_048_576, hide = true)]
-    pub(crate) chunk_size: usize,
-
-    /// Maximum number of unique replacement mappings to keep in memory.
-    /// Guards against memory exhaustion when inputs contain huge numbers
-    /// of unique matches.  Use 0 for unlimited (not recommended).
-    #[arg(long, value_name = "N", default_value_t = 10_000_000, hide = true)]
-    pub(crate) max_mappings: usize,
-
-    /// Maximum structured file size in bytes. Files exceeding this limit
-    /// fall back to streaming scanner instead of structured processing.
-    /// Prevents unbounded memory usage from large structured files (F-03 fix).
-    #[arg(long, value_name = "BYTES", default_value_t = DEFAULT_MAX_STRUCTURED_FILE_SIZE, hide = true)]
-    pub(crate) max_structured_size: u64,
-
-    /// Maximum nesting depth for recursive archive processing.
-    /// Nested archives (e.g. a .tar.gz inside a .zip) are extracted and
-    /// sanitized recursively up to this depth. Exceeding the limit is an
-    /// error. Maximum allowed value is 10 (each level may buffer up to
-    /// 256 MiB).
-    #[arg(long, value_name = "N", default_value_t = DEFAULT_ARCHIVE_DEPTH, hide = true)]
-    pub(crate) max_archive_depth: u32,
-
-    /// Log output format (default: human).
-    #[arg(long, value_enum, value_name = "FMT")]
-    pub(crate) log_format: Option<LogFormat>,
-
-    /// Log level (default: warn). Overrides SCOUR_SECRETS_LOG.
-    #[arg(long, value_enum, value_name = "LEVEL")]
-    pub(crate) log_level: Option<LogLevel>,
-
-    /// Progress display mode: auto (default), on, or off.
-    #[arg(long, value_enum, value_name = "MODE")]
-    pub(crate) progress: Option<ProgressMode>,
-
-    /// Progress off, set only by the settings-file key `no_progress`. There
-    /// is no command-line flag: use `--progress off`.
-    #[arg(skip)]
-    pub(crate) no_progress: bool,
-
-    /// Suppress the post-run summary and all decorative stderr output.
-    #[arg(long)]
-    pub(crate) quiet: bool,
-
-    /// Minimum interval between live progress refreshes.
-    #[arg(long, value_name = "MS", default_value_t = DEFAULT_PROGRESS_INTERVAL_MS, hide = true)]
-    pub(crate) progress_interval_ms: u64,
-
-    /// Write per-file findings as NDJSON to PATH (stdout when omitted). Compatible with `jq` / SIEMs.
-    #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "-")]
-    pub(crate) findings: Option<PathBuf>,
-
-    /// Extract error/warning lines with surrounding context into the report.
-    #[arg(long)]
-    pub(crate) extract_context: bool,
-
-    /// Lines of context before and after each keyword match. Default: 10.
-    #[arg(long, value_name = "N", default_value_t = 10)]
-    pub(crate) context_lines: usize,
-
-    /// Extra keywords for `--extract-context` (comma-separated, merged with built-ins).
-    #[arg(long, value_name = "KEYWORDS", value_delimiter = ',')]
-    pub(crate) context_keywords: Vec<String>,
-
-    /// Use only `--context-keywords`; replace the built-in keyword list entirely.
-    #[arg(long)]
-    pub(crate) context_keywords_replace: bool,
-
-    /// Max keyword matches per file for `--extract-context` (default: 50).
-    #[arg(long, value_name = "N", default_value_t = 50)]
-    pub(crate) max_context_matches: usize,
-
-    /// Max match locations recorded per file in the report (default: 500; 0 to disable).
-    #[arg(long, value_name = "N", default_value_t = 500)]
-    pub(crate) max_match_locations: usize,
-
-    /// Case-sensitive keyword matching for `--extract-context` (default: case-insensitive).
-    #[arg(long)]
-    pub(crate) context_case_sensitive: bool,
-
     /// Emit only keys/structure (no values). Useful for generating profile templates.
-    #[arg(long)]
+    #[arg(help_heading = "Input and output", long)]
     pub(crate) strip_values: bool,
 
     /// Key-value delimiter used by `--strip-values`. Defaults per input: `:` for
     /// YAML/JSON files (`.yaml`/`.yml`/`.json`/`.jsonl`, or `-f yaml`/`json`/`jsonl`),
     /// `=` otherwise. The run aborts if the delimiter never occurs in the input —
     /// stripping nothing would emit every value unchanged.
-    #[arg(long, value_name = "DELIM", requires = "strip_values")]
+    #[arg(
+        help_heading = "Input and output",
+        long,
+        value_name = "DELIM",
+        requires = "strip_values"
+    )]
     pub(crate) strip_delimiter: Option<String>,
 
     /// Comment-line prefix used by `--strip-values` (default: `#`).
     #[arg(
+        help_heading = "Input and output",
         long,
         value_name = "PREFIX",
         default_value = "#",
@@ -425,17 +273,210 @@ pub(crate) struct Cli {
     )]
     pub(crate) strip_comment_prefix: String,
 
+    /// Path to a secrets file. Plaintext JSON / YAML / TOML files are
+    /// loaded directly by default. Use `--encrypted-secrets` to decrypt
+    /// an AES-256-GCM encrypted file.
+    #[arg(
+        help_heading = "Secrets and keys",
+        short = 's',
+        long = "secrets-file",
+        value_name = "FILE"
+    )]
+    pub(crate) secrets_file: Option<PathBuf>,
+
+    /// File-type profile (JSON/YAML) for structured field sanitization. Requires --secrets-file.
+    #[arg(
+        help_heading = "Secrets and keys",
+        long = "profile",
+        value_name = "FILE"
+    )]
+    pub(crate) profile: Option<PathBuf>,
+
+    /// Interactive password prompt for `--encrypted-secrets` (masked input).
+    #[arg(help_heading = "Secrets and keys", short = 'p', long)]
+    pub(crate) password: bool,
+
+    /// Read decryption password from a file (must be 0600/0400). Requires `--encrypted-secrets`.
+    #[arg(
+        help_heading = "Secrets and keys",
+        short = 'P',
+        long = "password-file",
+        value_name = "FILE"
+    )]
+    pub(crate) password_file: Option<PathBuf>,
+
+    /// Treat the secrets file as AES-256-GCM encrypted. Requires a password via
+    /// `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`.
+    #[arg(help_heading = "Secrets and keys", long)]
+    pub(crate) encrypted_secrets: bool,
+
+    /// HMAC-deterministic replacements — identical inputs produce identical outputs across runs.
+    ///
+    /// Requires a key password (the HMAC key is derived from it via Argon2id over the
+    /// seed salt): supply it with `-p`, `--password-file`, or `SCOUR_SECRETS_PASSWORD`;
+    /// interactive runs prompt for it.
+    #[arg(help_heading = "Secrets and keys", short = 'd', long)]
+    pub(crate) deterministic: bool,
+
+    /// File holding the deterministic seed salt (SHA-256-normalized, then used as
+    /// the Argon2id seed salt).
+    /// Overrides the per-install salt and the SCOUR_SECRETS_SEED_SALT env var. Share this
+    /// file across machines to reproduce identical deterministic output for a team.
+    #[arg(help_heading = "Secrets and keys", long, value_name = "PATH")]
+    pub(crate) seed_salt_file: Option<PathBuf>,
+
+    /// Draw each replacement's length independently of the original instead of
+    /// preserving it. Output stays type-valid (a number stays digits, an email
+    /// stays an email) but the length no longer leaks the original's length.
+    /// Preserved substrings (email domain, file extension, ARN/Azure segments)
+    /// are unaffected. Composes with `--deterministic`.
+    #[arg(help_heading = "Secrets and keys", long)]
+    pub(crate) randomize_length: bool,
+
+    /// Suppress writing newly-discovered field values back to the secrets file.
+    #[arg(help_heading = "Secrets and keys", long)]
+    pub(crate) no_structured_handoff: bool,
+
+    /// Write newly-discovered values to this plaintext file instead of the
+    /// secrets file, and load it as an additional pattern source when it
+    /// exists. Keeps a shared (committed) secrets file immutable while each
+    /// user accumulates discoveries in a local, gitignored overlay.
+    #[arg(help_heading = "Secrets and keys", long, value_name = "PATH")]
+    pub(crate) handoff_file: Option<PathBuf>,
+
+    /// Abort on the first error instead of skipping and continuing.
+    #[arg(help_heading = "Detection", long)]
+    pub(crate) strict: bool,
+
+    /// Disable automatic entropy-based flagging of sensitive-named fields (password, token, …).
+    #[arg(help_heading = "Detection", long)]
+    pub(crate) no_field_signal: bool,
+
+    /// Do not add the built-in baseline detectors (email, IP, UUID, home path, common tokens).
+    /// These are composed under the app/profile rules by default; pass this for app-only precision.
+    #[arg(help_heading = "Detection", long)]
+    pub(crate) no_baseline: bool,
+
+    /// Process entries that appear to be binary data (default: skip).
+    #[arg(help_heading = "Detection", long)]
+    pub(crate) include_binary: bool,
+
+    /// Flag high-entropy tokens ≥ THRESHOLD bits/char (e.g. 4.5). Off by default.
+    #[arg(help_heading = "Detection", long, value_name = "THRESHOLD")]
+    pub(crate) entropy_threshold: Option<f64>,
+
+    /// Skip structured processors; scan every byte with the streaming scanner only.
+    #[arg(help_heading = "Detection", long)]
+    pub(crate) force_text: bool,
+
+    /// Load built-in patterns/profiles for an app (comma-separated). Run `scour-secrets apps` for names.
+    #[arg(
+        help_heading = "Detection",
+        long,
+        value_delimiter = ',',
+        value_name = "APPS"
+    )]
+    pub(crate) app: Vec<String>,
+
+    /// Allow a value unchanged. Supports exact, glob (`*`), or `regex:` prefix. Repeatable.
+    #[arg(help_heading = "Detection", long = "allow", value_name = "PATTERN")]
+    pub(crate) allow: Vec<String>,
+
+    /// Add one-off literal or regex patterns for this run only (comma-separated).
+    /// Prefix with `regex:` for a regex pattern; bare values are treated as literals.
+    /// To match a literal that contains a comma, repeat the flag: --quick a --quick b,c
+    /// Replacements use the auth_token format (__SANITIZED_…__) regardless of value shape.
+    /// Example: --quick "tok-abc123,regex:sk-[A-Za-z0-9]{40}"
+    #[arg(
+        help_heading = "Detection",
+        long,
+        value_delimiter = ',',
+        value_name = "PATTERN"
+    )]
+    pub(crate) quick: Vec<String>,
+
+    /// Exit 2 if any matches are found. Useful in CI to fail on detected secrets.
+    #[arg(help_heading = "Reports", long)]
+    pub(crate) fail_on_match: bool,
+
+    /// Write a report to PATH (auto-derived when omitted). See --report-format.
+    #[arg(help_heading = "Reports", short = 'r', long, value_name = "PATH")]
+    pub(crate) report: Option<Option<PathBuf>>,
+
+    /// Report format: json (default), sarif, or html.
+    #[arg(
+        help_heading = "Reports",
+        long,
+        value_name = "FORMAT",
+        default_value = "json",
+        hide_possible_values = true
+    )]
+    pub(crate) report_format: ReportFormat,
+
+    /// Write per-file findings as NDJSON to PATH (stdout when omitted). Compatible with `jq` / SIEMs.
+    #[arg(help_heading = "Reports", long, value_name = "PATH", num_args = 0..=1, default_missing_value = "-")]
+    pub(crate) findings: Option<PathBuf>,
+
+    /// Max match locations recorded per file in the report (default: 500; 0 to disable).
+    #[arg(
+        help_heading = "Reports",
+        long,
+        value_name = "N",
+        default_value_t = 500
+    )]
+    pub(crate) max_match_locations: usize,
+
+    /// Extract error/warning lines with surrounding context into the report.
+    #[arg(help_heading = "Context extraction", long)]
+    pub(crate) extract_context: bool,
+
+    /// Lines of context before and after each keyword match. Default: 10.
+    #[arg(
+        help_heading = "Context extraction",
+        long,
+        value_name = "N",
+        default_value_t = 10
+    )]
+    pub(crate) context_lines: usize,
+
+    /// Extra keywords for `--extract-context` (comma-separated, merged with built-ins).
+    #[arg(
+        help_heading = "Context extraction",
+        long,
+        value_name = "KEYWORDS",
+        value_delimiter = ','
+    )]
+    pub(crate) context_keywords: Vec<String>,
+
+    /// Use only `--context-keywords`; replace the built-in keyword list entirely.
+    #[arg(help_heading = "Context extraction", long)]
+    pub(crate) context_keywords_replace: bool,
+
+    /// Max keyword matches per file for `--extract-context` (default: 50).
+    #[arg(
+        help_heading = "Context extraction",
+        long,
+        value_name = "N",
+        default_value_t = 50
+    )]
+    pub(crate) max_context_matches: usize,
+
+    /// Case-sensitive keyword matching for `--extract-context` (default: case-insensitive).
+    #[arg(help_heading = "Context extraction", long)]
+    pub(crate) context_case_sensitive: bool,
+
     /// Format sanitized output as an LLM-ready prompt on stdout.
     /// TEMPLATE: troubleshoot (default), review-config, review-security, or a path.
     /// File inputs write sanitized files to disk and list paths in the prompt.
     /// Stdin-only inputs embed content inline.
-    #[arg(long, value_name = "TEMPLATE", default_missing_value = "troubleshoot", num_args = 0..=1)]
+    #[arg(help_heading = "LLM", long, value_name = "TEMPLATE", default_missing_value = "troubleshoot", num_args = 0..=1)]
     pub(crate) llm: Option<String>,
 
     /// Send the --llm prompt to an OpenAI-compatible endpoint instead of printing to stdout.
     /// Requires --llm. Env: SCOUR_SECRETS_LLM_ENDPOINT.
     /// Example: http://localhost:11434/v1  (Ollama)
     #[arg(
+        help_heading = "LLM",
         long,
         value_name = "URL",
         env = "SCOUR_SECRETS_LLM_ENDPOINT",
@@ -445,6 +486,7 @@ pub(crate) struct Cli {
 
     /// Model name for --llm-endpoint (e.g. phi4-mini, gpt-4o). Env: SCOUR_SECRETS_LLM_MODEL.
     #[arg(
+        help_heading = "LLM",
         long,
         value_name = "MODEL",
         env = "SCOUR_SECRETS_LLM_MODEL",
@@ -455,24 +497,73 @@ pub(crate) struct Cli {
     /// API key for --llm-endpoint. Prefer SCOUR_SECRETS_LLM_KEY env var for real keys;
     /// passing the value as a flag exposes it in process listings (ps, /proc).
     /// Local models (Ollama, LM Studio) accept any non-empty value.
-    #[arg(long, value_name = "KEY", env = "SCOUR_SECRETS_LLM_KEY")]
+    #[arg(
+        help_heading = "LLM",
+        long,
+        value_name = "KEY",
+        env = "SCOUR_SECRETS_LLM_KEY"
+    )]
     pub(crate) llm_key: Option<String>,
 
-    /// Load built-in patterns/profiles for an app (comma-separated). Run `scour-secrets apps` for names.
-    #[arg(long, value_delimiter = ',', value_name = "APPS")]
-    pub(crate) app: Vec<String>,
+    /// Log output format (default: human).
+    #[arg(help_heading = "Logging", long, value_enum, value_name = "FMT")]
+    pub(crate) log_format: Option<LogFormat>,
 
-    /// Allow a value unchanged. Supports exact, glob (`*`), or `regex:` prefix. Repeatable.
-    #[arg(long = "allow", value_name = "PATTERN")]
-    pub(crate) allow: Vec<String>,
+    /// Log level (default: warn). Overrides SCOUR_SECRETS_LOG.
+    #[arg(help_heading = "Logging", long, value_enum, value_name = "LEVEL")]
+    pub(crate) log_level: Option<LogLevel>,
 
-    /// Add one-off literal or regex patterns for this run only (comma-separated).
-    /// Prefix with `regex:` for a regex pattern; bare values are treated as literals.
-    /// To match a literal that contains a comma, repeat the flag: --quick a --quick b,c
-    /// Replacements use the auth_token format (__SANITIZED_…__) regardless of value shape.
-    /// Example: --quick "tok-abc123,regex:sk-[A-Za-z0-9]{40}"
-    #[arg(long, value_delimiter = ',', value_name = "PATTERN")]
-    pub(crate) quick: Vec<String>,
+    /// Progress display mode: auto (default), on, or off.
+    #[arg(help_heading = "Logging", long, value_enum, value_name = "MODE")]
+    pub(crate) progress: Option<ProgressMode>,
+
+    /// Suppress the post-run summary and all decorative stderr output.
+    #[arg(help_heading = "Logging", long)]
+    pub(crate) quiet: bool,
+
+    /// Minimum interval between live progress refreshes.
+    #[arg(help_heading = "Logging", long, value_name = "MS", default_value_t = DEFAULT_PROGRESS_INTERVAL_MS, hide = true)]
+    pub(crate) progress_interval_ms: u64,
+
+    /// Worker thread count (default: logical CPU count).
+    #[arg(help_heading = "Performance", long, value_name = "N")]
+    pub(crate) threads: Option<usize>,
+
+    /// Chunk size in bytes for the streaming scanner (default: 1 MiB).
+    #[arg(
+        help_heading = "Performance",
+        long,
+        value_name = "BYTES",
+        default_value_t = 1_048_576,
+        hide = true
+    )]
+    pub(crate) chunk_size: usize,
+
+    /// Maximum number of unique replacement mappings to keep in memory.
+    /// Guards against memory exhaustion when inputs contain huge numbers
+    /// of unique matches.  Use 0 for unlimited (not recommended).
+    #[arg(
+        help_heading = "Performance",
+        long,
+        value_name = "N",
+        default_value_t = 10_000_000,
+        hide = true
+    )]
+    pub(crate) max_mappings: usize,
+
+    /// Maximum structured file size in bytes. Files exceeding this limit
+    /// fall back to streaming scanner instead of structured processing.
+    /// Prevents unbounded memory usage from large structured files (F-03 fix).
+    #[arg(help_heading = "Performance", long, value_name = "BYTES", default_value_t = DEFAULT_MAX_STRUCTURED_FILE_SIZE, hide = true)]
+    pub(crate) max_structured_size: u64,
+
+    /// Maximum nesting depth for recursive archive processing.
+    /// Nested archives (e.g. a .tar.gz inside a .zip) are extracted and
+    /// sanitized recursively up to this depth. Exceeding the limit is an
+    /// error. Maximum allowed value is 10 (each level may buffer up to
+    /// 256 MiB).
+    #[arg(help_heading = "Performance", long, value_name = "N", default_value_t = DEFAULT_ARCHIVE_DEPTH, hide = true)]
+    pub(crate) max_archive_depth: u32,
 }
 
 impl Default for Cli {
@@ -742,11 +833,11 @@ pub(crate) struct EncryptArgs {
     /// Prompt interactively for the encryption password. The password is
     /// never echoed. For non-interactive automation use --password-file or
     /// the SCOUR_SECRETS_PASSWORD environment variable instead.
-    #[arg(long)]
+    #[arg(short = 'p', long)]
     pub(crate) password: bool,
 
     /// Read the password from a file (must have 0600 or 0400 permissions).
-    #[arg(long = "password-file", value_name = "FILE")]
+    #[arg(short = 'P', long = "password-file", value_name = "FILE")]
     pub(crate) password_file: Option<PathBuf>,
 
     /// Force secrets file format (json, yaml, toml). Default: auto-detect from
@@ -777,11 +868,11 @@ pub(crate) struct DecryptArgs {
     /// Prompt interactively for the decryption password. The password is
     /// never echoed. For non-interactive automation use --password-file or
     /// the SCOUR_SECRETS_PASSWORD environment variable instead.
-    #[arg(long)]
+    #[arg(short = 'p', long)]
     pub(crate) password: bool,
 
     /// Read the password from a file (must have 0600 or 0400 permissions).
-    #[arg(long = "password-file", value_name = "FILE")]
+    #[arg(short = 'P', long = "password-file", value_name = "FILE")]
     pub(crate) password_file: Option<PathBuf>,
 
     /// Validate decrypted content as secrets in this format (json, yaml,
@@ -886,6 +977,24 @@ pub(crate) struct ScanArgs {
     #[arg(long)]
     pub(crate) hidden: bool,
 
+    /// Force the input format for stdin and for inputs that aren't otherwise
+    /// typeable (e.g. an extensionless file). A file whose own extension maps
+    /// to a structured format keeps that format.
+    #[arg(short = 'f', long, value_enum, value_name = "FMT")]
+    pub(crate) format: Option<InputFormat>,
+
+    /// Do not add the built-in baseline detectors (email, IP, UUID, home path, common tokens).
+    #[arg(long)]
+    pub(crate) no_baseline: bool,
+
+    /// Scan entries that appear to be binary data (default: skip).
+    #[arg(long)]
+    pub(crate) include_binary: bool,
+
+    /// Skip structured processors; scan every byte with the streaming scanner only.
+    #[arg(long)]
+    pub(crate) force_text: bool,
+
     /// Exclude paths matching these glob patterns. A trailing `/` prunes the
     /// whole subtree. Merged with `exclude` in `.scour-secrets.toml`.
     #[arg(long, value_name = "GLOB", num_args = 1)]
@@ -920,6 +1029,10 @@ pub(crate) struct ScanArgs {
     /// Progress display mode: auto (default), on, or off.
     #[arg(long, value_enum, value_name = "MODE")]
     pub(crate) progress: Option<ProgressMode>,
+
+    /// Suppress the post-run summary and all decorative stderr output.
+    #[arg(long)]
+    pub(crate) quiet: bool,
 
     /// Write findings as NDJSON to stdout instead of human-readable log output.
     /// One JSON object per file, plus a summary line. Implies --progress off.
@@ -1072,9 +1185,9 @@ pub(crate) struct InstallHookArgs {
     #[arg(long)]
     pub(crate) remove: bool,
 
-    /// App bundles to load in the hook (comma-separated, e.g. gitlab,kubernetes).
-    #[arg(long, value_name = "NAMES")]
-    pub(crate) app: Option<String>,
+    /// App bundle(s) to load in the hook. Comma-separated. Repeatable.
+    #[arg(long, value_name = "APPS", value_delimiter = ',')]
+    pub(crate) app: Vec<String>,
 
     /// Path to a secrets file to bake into the hook invocation.
     #[arg(short = 's', long, value_name = "FILE")]

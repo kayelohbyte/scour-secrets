@@ -172,7 +172,7 @@ pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli_args::{Cli, HookMode, HookType, InstallHookArgs};
+    use crate::cli_args::{Cli, HookMode, HookType, InstallHookArgs, SubCommand};
     use crate::hooks::{
         build_hook_flags, build_hook_script, hook_script_pre_commit_scan, remove_hook, sh_quote,
         HOOK_MARKER,
@@ -309,6 +309,80 @@ mod tests {
             let err = Cli::try_parse_from(argv).unwrap_err();
             assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
         }
+    }
+
+    #[test]
+    fn encrypt_and_decrypt_accept_password_short_forms() {
+        for cmd in ["encrypt", "decrypt"] {
+            let cli = Cli::try_parse_from(["scour-secrets", cmd, "in", "out", "-p"]).unwrap();
+            let (password, password_file) = match cli.command {
+                Some(SubCommand::Encrypt(a)) => (a.password, a.password_file),
+                Some(SubCommand::Decrypt(a)) => (a.password, a.password_file),
+                other => panic!("unexpected {other:?}"),
+            };
+            assert!(password && password_file.is_none(), "{cmd} -p");
+
+            let cli = Cli::try_parse_from(["scour-secrets", cmd, "in", "out", "-P", "pw"]).unwrap();
+            let password_file = match cli.command {
+                Some(SubCommand::Encrypt(a)) => a.password_file,
+                Some(SubCommand::Decrypt(a)) => a.password_file,
+                other => panic!("unexpected {other:?}"),
+            };
+            assert_eq!(password_file, Some(PathBuf::from("pw")), "{cmd} -P");
+        }
+    }
+
+    #[test]
+    fn default_mode_help_groups_flags_under_headings() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        let headings = [
+            "Input and output:",
+            "Secrets and keys:",
+            "Detection:",
+            "Reports:",
+            "Context extraction:",
+            "LLM:",
+            "Logging:",
+            "Performance:",
+        ];
+        let mut last = 0;
+        for h in headings {
+            let at = help
+                .lines()
+                .scan(0, |pos, l| {
+                    let here = *pos;
+                    *pos += l.len() + 1;
+                    Some((here, l))
+                })
+                .find(|(_, l)| *l == h)
+                .map(|(p, _)| p)
+                .unwrap_or_else(|| panic!("missing heading {h}"));
+            assert!(at > last, "{h} out of order");
+            last = at;
+        }
+    }
+
+    #[test]
+    fn scan_accepts_default_mode_detection_flags() {
+        use crate::cli_args::InputFormat;
+        let cli = Cli::try_parse_from([
+            "scour-secrets",
+            "scan",
+            "--quiet",
+            "-f",
+            "json",
+            "--no-baseline",
+            "--include-binary",
+            "--force-text",
+            "input.txt",
+        ])
+        .unwrap();
+        let Some(SubCommand::Scan(args)) = cli.command else {
+            panic!("expected scan");
+        };
+        assert!(args.quiet && args.no_baseline && args.include_binary && args.force_text);
+        assert_eq!(args.format, Some(InputFormat::Json));
     }
 
     #[test]
@@ -850,7 +924,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: None,
             dry_run: false,
         };
@@ -878,7 +952,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: None,
             dry_run: false,
         };
@@ -905,7 +979,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: Some("gitlab".into()),
+            app: vec!["gitlab".into()],
             secrets_file: None,
             dry_run: false,
         };
@@ -928,7 +1002,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: Some(PathBuf::from("my secrets/file.yaml")),
             dry_run: false,
         };

@@ -254,6 +254,10 @@ scour-secrets scan [OPTIONS] [INPUT]...
 | `--allow <PATTERN>` | Allow values through unchanged. Repeatable. Supports exact strings, `*` glob wildcards, and `regex:<pattern>` for full regex matching. |
 | `--profile <FILE>` | Field-level profile for structured files. Requires `--secrets-file`. |
 | `--hidden` | Walk hidden files and directories. |
+| `-f, --format <FMT>` | Force the input format for stdin and for inputs that aren't otherwise typeable. Same values as the default mode. |
+| `--no-baseline` | Skip the built-in baseline detectors. See the default mode. |
+| `--include-binary` | Scan entries that appear to be binary data (default: skip). |
+| `--force-text` | Skip structured processors; scan every byte with the streaming scanner only. |
 | `--exclude-path <GLOB>` | Exclude paths by glob pattern during directory walks. Repeatable. |
 | `--include-path <GLOB>` | Only scan files matching this glob pattern during directory walks. Repeatable. When both `--include-path` and `--exclude-path` match a file, exclusion wins. No effect on explicitly named file arguments. |
 | `-r, --report [PATH]` | Write a match report to PATH (or stderr if omitted). |
@@ -264,6 +268,7 @@ scour-secrets scan [OPTIONS] [INPUT]...
 | `--log-format <FMT>` | `human` (default) or `json`. |
 | `--log-level <LEVEL>` | `off`, `error`, `warn` (default), `info`, `debug`, or `trace`. Beats `SCOUR_SECRETS_LOG`. |
 | `--progress <MODE>` | Progress display mode: `auto` (default), `on`, or `off`. |
+| `--quiet` | Suppress the post-run summary and all decorative stderr output. |
 
 **Exit codes:** `0` = clean, `2` = matches found, `1` = error.
 
@@ -377,7 +382,7 @@ scour-secrets install-hook [OPTIONS]
 |------|-------------|
 | `--hook <pre-commit\|pre-push>` | Git hook to install (default: `pre-commit`). |
 | `--mode <scan\|sanitize>` | `scan` (default) blocks the commit if secrets are found without modifying anything. `scour-secrets` rewrites staged files in place and re-stages them — committed content will differ from what you typed. |
-| `--app <NAMES>` | Comma-separated app bundles to load in addition to the default secrets file (e.g. `gitlab,kubernetes`). |
+| `--app <APPS>` | App bundles to load in addition to the default secrets file. Comma-separated (e.g. `gitlab,kubernetes`). Repeatable. |
 | `-s, --secrets <FILE>` | Path to a custom secrets file to bake into the hook (overrides the auto-loaded default). |
 | `--global` | Install globally for all repositories via `~/.config/git/hooks/` (or the value of `git config --global core.hooksPath`). |
 | `-f, --force` | Overwrite an existing hook without prompting. |
@@ -1233,8 +1238,8 @@ scour-secrets encrypt [OPTIONS] <INPUT> <OUTPUT>
 |-----------------|-------------|
 | `<INPUT>` | Path to plaintext secrets file (`.json`, `.yaml`, `.yml`, `.toml`). |
 | `<OUTPUT>` | Path for encrypted output file (`.enc`). |
-| `--password` | Prompt interactively for the encryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
-| `--password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
+| `-p, --password` | Prompt interactively for the encryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
+| `-P, --password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
 | `--secrets-format <FMT>` | Force input format: `json`, `yaml`, or `toml` (default: auto-detect from extension). |
 | `--validate` | Parse plaintext before encrypting and report errors (default). |
 | `--no-validate` | Skip pre-encryption validation. |
@@ -1252,8 +1257,8 @@ scour-secrets decrypt [OPTIONS] <INPUT> <OUTPUT>
 |-----------------|-------------|
 | `<INPUT>` | Path to encrypted secrets file (`.enc`). |
 | `<OUTPUT>` | Path for decrypted plaintext output. |
-| `--password` | Prompt interactively for the decryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
-| `--password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
+| `-p, --password` | Prompt interactively for the decryption password. The password is never echoed. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
+| `-P, --password-file <FILE>` | Read the password from a file (must have `0600` or `0400` permissions). |
 | `--secrets-format <FMT>` | Validate decrypted content as this format (`json`, `yaml`, `toml`). If omitted, raw bytes are written. |
 | `-h, --help` | Print help. |
 

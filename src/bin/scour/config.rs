@@ -483,7 +483,7 @@ pub(crate) fn run_init(args: &InitArgs) -> Result<(), (String, i32)> {
         global: args.global,
         force: args.force,
         remove: false,
-        app: None,
+        app: vec![],
         secrets_file: None,
         dry_run: args.dry_run,
     };

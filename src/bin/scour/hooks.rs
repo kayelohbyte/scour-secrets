@@ -126,8 +126,8 @@ pub(crate) fn sh_quote(s: &str) -> String {
 /// configured options.  Values are shell-quoted so paths with spaces work.
 pub(crate) fn build_hook_flags(args: &InstallHookArgs) -> String {
     let mut flags: Vec<String> = Vec::new();
-    if let Some(ref app) = args.app {
-        flags.push(format!("--app {}", sh_quote(app)));
+    if !args.app.is_empty() {
+        flags.push(format!("--app {}", sh_quote(&args.app.join(","))));
     }
     if let Some(ref s) = args.secrets_file {
         flags.push(format!("-s {}", sh_quote(&s.to_string_lossy())));
@@ -470,8 +470,8 @@ pub(crate) fn run_install_hook(args: &InstallHookArgs) -> Result<(), (String, i3
     println!("Installed {hook_name} hook → {}", hook_path.display());
     println!("  Mode:     {mode_label}");
     println!("  Patterns: {}", global_default_secrets_path().display());
-    if let Some(ref app) = args.app {
-        println!("  Apps:     {app}");
+    if !args.app.is_empty() {
+        println!("  Apps:     {}", args.app.join(","));
     }
     if let Some(ref s) = args.secrets_file {
         println!("  Secrets:  {}", s.display());
@@ -543,7 +543,7 @@ mod tests {
             global: false,
             force: false,
             remove: false,
-            app: None,
+            app: vec![],
             secrets_file: None,
             dry_run: false,
         }
@@ -558,10 +558,30 @@ mod tests {
     #[test]
     fn build_hook_flags_with_app() {
         let args = InstallHookArgs {
-            app: Some("gitlab".into()),
+            app: vec!["gitlab".into()],
             ..base_args()
         };
         assert_eq!(build_hook_flags(&args), "--app 'gitlab'");
+    }
+
+    #[test]
+    fn install_hook_app_accepts_commas_and_repeats() {
+        use crate::cli_args::{Cli, SubCommand};
+        use clap::Parser;
+        let cli = Cli::try_parse_from([
+            "scour-secrets",
+            "install-hook",
+            "--app",
+            "gitlab,nginx",
+            "--app",
+            "kubernetes",
+        ])
+        .unwrap();
+        let Some(SubCommand::InstallHook(args)) = cli.command else {
+            panic!("expected install-hook");
+        };
+        assert_eq!(args.app, ["gitlab", "nginx", "kubernetes"]);
+        assert_eq!(build_hook_flags(&args), "--app 'gitlab,nginx,kubernetes'");
     }
 
     #[test]
@@ -585,7 +605,7 @@ mod tests {
     #[test]
     fn build_hook_flags_app_and_secrets_file() {
         let args = InstallHookArgs {
-            app: Some("kubernetes".into()),
+            app: vec!["kubernetes".into()],
             secrets_file: Some(PathBuf::from("secrets.yaml")),
             ..base_args()
         };

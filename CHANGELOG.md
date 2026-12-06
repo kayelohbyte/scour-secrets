@@ -94,6 +94,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **`scan` accepts `--quiet`, `-f/--format`, `--no-baseline`,
+  `--include-binary` and `--force-text`**, with the default mode's
+  meanings. They used to be fixed off.
+- **`encrypt` and `decrypt` accept `-p` and `-P`** for `--password` and
+  `--password-file`, the same letters as the default mode and `scan`.
+- **`install-hook --app` accepts repeats and commas** like every other
+  `--app`; a repeated `--app` used to be a parse error here.
+- **Default-mode `--help` groups its flags** under Input and output,
+  Secrets and keys, Detection, Reports, Context extraction, LLM, Logging
+  and Performance.
+
 - **Gitleaks detector pack.** The built-in baseline now includes 218 rules
   imported from the gitleaks default ruleset (MIT; see
   `THIRD_PARTY_NOTICES.md`) — Shopify, Databricks, Atlassian, Azure,
