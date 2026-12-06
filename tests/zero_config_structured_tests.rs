@@ -270,6 +270,47 @@ fn a_replaced_field_value_is_not_replaced_twice() {
     );
 }
 
+/// Text-shaped detectors run over a parsed file after the structured pass.
+/// They must not eat the quotes around a TOML string, nor the `\` of an
+/// escaped quote or a closing `}`/`]` that sit right after a password.
+#[test]
+fn rescanned_structured_output_still_parses() {
+    let h = Home::new();
+    // A password key whose quoted value also matches the gitleaks
+    // `hashicorp-tf-password` rule, whose capture includes the quotes.
+    let toml_in = "password = \"rootpasswd12\"\nadministrator_login_password = \"thisIsDog11\"\n";
+    let out = sanitized(&h.stdin("toml", toml_in, &[]));
+    assert_redacted(&out, &["rootpasswd12", "thisIsDog11"], &["password = \""]);
+    let v: toml::Value = toml::from_str(&out).expect("output is still TOML");
+    assert_ne!(v["password"].as_str(), Some("rootpasswd12"));
+
+    let json = r#"{"cmd":"run \"password=EscapedPw77\"","flow":"{password=BracedPw88}","list":"[password=ListPw99]","bs":"password=Back\\\\slash11"}"#;
+    let out = sanitized(&h.stdin("json", json, &[]));
+    assert_redacted(
+        &out,
+        &["EscapedPw77", "BracedPw88", "ListPw99", "Back"],
+        &["password="],
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).expect("output is still JSON");
+    assert!(v["cmd"].as_str().unwrap().ends_with('"'), "{out}");
+    assert!(v["flow"].as_str().unwrap().ends_with('}'), "{out}");
+    assert!(v["list"].as_str().unwrap().ends_with(']'), "{out}");
+
+    let yaml = "flow: {note: password=FlowPw4455}\nseq: [password=SeqPw66778]\n";
+    let out = sanitized(&h.stdin("yaml", yaml, &[]));
+    assert_redacted(&out, &["FlowPw4455", "SeqPw66778"], &["flow:", "seq:"]);
+    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&out).expect("output is still YAML");
+
+    // Plain text is unchanged by the quote handling: the value is still
+    // replaced, the quotes and the brace stay.
+    let out = sanitized(&h.stdin(
+        "text",
+        "password = \"rootpasswd12\" {password=Pw12345}\n",
+        &[],
+    ));
+    assert_redacted(&out, &["rootpasswd12", "Pw12345"], &["password = \"", "}"]);
+}
+
 #[test]
 fn dry_run_fails_on_an_embedded_password_in_a_parsed_file() {
     let h = Home::new();

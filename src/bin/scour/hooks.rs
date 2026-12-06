@@ -192,15 +192,17 @@ fi"#,
 /// records it as the marker file `$_tmp/found` instead; any other non-zero
 /// status is a failure. The flags stay outside the wrapper's script, so
 /// their shell quoting is unchanged. `--` ends the options, so a file named
-/// like a flag (`--help`) is scanned as a file.
+/// like a flag (`--help`) is scanned as a file, and every path is passed as
+/// `./path` (see [`DOT_SLASH_PATHS`]).
 fn scan_invocation(flags: &str, indent: &str) -> String {
     [
+        format!("{DOT_SLASH_PATHS} || exit 1"),
         "# shellcheck disable=SC2016,SC2086".to_string(),
         "SCOUR_SECRETS_FOUND=\"$_tmp/found\" xargs -0 sh -c \\".to_string(),
         "  '\"$@\"; rc=$?; if [ \"$rc\" -eq 2 ]; then : > \"$SCOUR_SECRETS_FOUND\"; exit 0; fi; exit \"$rc\"' \\"
             .to_string(),
         format!(
-            "  scour-hook scour-secrets --dry-run --fail-on-match {flags} -- < \"$_tmp/files\""
+            "  scour-hook scour-secrets --dry-run --fail-on-match {flags} -- < \"$_tmp/paths\""
         ),
         "EXIT=$?".to_string(),
     ]
@@ -209,6 +211,12 @@ fn scan_invocation(flags: &str, indent: &str) -> String {
     .collect::<Vec<_>>()
     .join("\n")
 }
+
+/// Copy the NUL-delimited repo-relative list in `$_tmp/files` to
+/// `$_tmp/paths` with each path prefixed `./`, so a file named `-` is read
+/// as that file and not as standard input. Only run on a non-empty list:
+/// `xargs` with no input would still print one `./`.
+const DOT_SLASH_PATHS: &str = r#"xargs -0 printf './%s\0' < "$_tmp/files" > "$_tmp/paths""#;
 
 /// Write the blobs `$_tmp/files` names, from the index git uses (or the one
 /// `GIT_INDEX_FILE` names), into a fresh `$_tmp/tree`. Symlinks are written
@@ -302,8 +310,9 @@ git diff --cached --name-only -z --no-renames --diff-filter=ACMRT > "$_tmp/files
 
 # Rewrite each staged file with its sanitized version, then re-stage it.
 # Symlinks are left as they are.
+{dot_slash} || exit 1
 # shellcheck disable=SC2086
-xargs -0 scour-secrets --in-place {flags} -- < "$_tmp/files"
+xargs -0 scour-secrets --in-place {flags} -- < "$_tmp/paths"
 
 EXIT=$?
 if [ "$EXIT" -ne 0 ]; then
@@ -317,6 +326,7 @@ exit 0
         marker = HOOK_MARKER,
         min_version = HOOK_MIN_VERSION,
         preamble = hook_preamble(),
+        dot_slash = DOT_SLASH_PATHS,
         flags = flags,
     )
 }

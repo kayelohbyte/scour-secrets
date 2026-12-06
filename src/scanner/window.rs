@@ -109,17 +109,12 @@ impl StreamScanner {
                 {
                     continue;
                 }
-                // A key-value match (`password: …`) whose value the
-                // structured pass already replaced: replacing the
-                // replacement would give one secret two tokens.
-                if self.patterns[pattern_idx].label.ends_with(KV_LABEL_SUFFIX) {
-                    let (s, e) = capture.unwrap_or((full.start(), full.end()));
-                    if std::str::from_utf8(&window[s..e])
-                        .is_ok_and(|v| self.store.is_replacement(v))
-                    {
-                        continue;
-                    }
-                }
+                let full_span = (full.start(), full.end());
+                let Some(span) = self.replacement_span(pattern_idx, window, full_span, capture)
+                else {
+                    continue;
+                };
+                let capture = (span != full_span).then_some(span);
                 scratch.all_matches.push(RawMatch {
                     start: full.start(),
                     end: full.end(),
@@ -400,5 +395,134 @@ pub(super) fn readmit_deferred(scratch: &mut ScanScratch) {
     }
     if scratch.selected.len() > chosen {
         scratch.selected.sort_unstable_by_key(|m| m.span().0);
+    }
+}
+
+impl StreamScanner {
+    /// The span a regex match replaces (its capture, or the whole match),
+    /// or `None` to drop the match.
+    ///
+    /// What is inside a quoted capture is replaced, not the quotes:
+    /// `password = "s3cr3t"` must stay a quoted TOML/YAML string. A
+    /// key-value value loses trailing structure (see [`kv_value_len`]).
+    /// A key-value or token match whose value an earlier pass (the
+    /// structured pass) already replaced is dropped: replacing the
+    /// replacement would give one secret two tokens. That check is limited
+    /// to token-shaped values, whose replacements are long random strings
+    /// no real value collides with (a short IP-shaped replacement could
+    /// equal a real address elsewhere).
+    fn replacement_span(
+        &self,
+        pattern_idx: usize,
+        window: &[u8],
+        full: (usize, usize),
+        capture: Option<(usize, usize)>,
+    ) -> Option<(usize, usize)> {
+        let pattern = &self.patterns[pattern_idx];
+        let (s, mut e) = capture.map_or(full, |span| unquote_span(window, span));
+        let is_kv = pattern.label.ends_with(KV_LABEL_SUFFIX);
+        if is_kv {
+            e = s + kv_value_len(&window[s..e]);
+            if e == s {
+                return None;
+            }
+        }
+        if (is_kv || pattern.category == Category::AuthToken)
+            && std::str::from_utf8(&window[s..e]).is_ok_and(|v| self.store.is_replacement(v))
+        {
+            return None;
+        }
+        Some((s, e))
+    }
+}
+
+/// Shrink `span` by one byte at each end when it is wrapped in matching
+/// quotes (`"…"`, `'…'`, `` `…` ``), so a replacement keeps the quoting of
+/// the value it replaces.
+fn unquote_span(window: &[u8], (start, end): (usize, usize)) -> (usize, usize) {
+    if end >= start + 3 {
+        let (first, last) = (window[start], window[end - 1]);
+        if first == last && matches!(first, b'"' | b'\'' | b'`') {
+            return (start + 1, end - 1);
+        }
+    }
+    (start, end)
+}
+
+/// Whether `value` ends in a `}` or `]` it did not open itself.
+fn unbalanced_close(value: &[u8]) -> bool {
+    let (open, close) = match value.last() {
+        Some(b'}') => (b'{', b'}'),
+        Some(b']') => (b'[', b']'),
+        _ => return false,
+    };
+    let depth = value.iter().fold(0isize, |d, &c| {
+        d + isize::from(c == close) - isize::from(c == open)
+    });
+    depth > 0
+}
+
+/// Length of a key-value match's value once trailing structure is dropped:
+/// a closing `}`/`]` the value did not open (`{password=s3cr3t}`, a YAML
+/// flow collection; `${VAR}` keeps its brace) and an
+/// unpaired trailing backslash, which escapes the quote that ends the
+/// surrounding string (`"…password=s3cr3t\"…"` in JSON). Replacing those
+/// would corrupt the file the value sits in. Paired backslashes (`\\`)
+/// are an escaped backslash inside the value and stay.
+fn kv_value_len(value: &[u8]) -> usize {
+    let mut end = value.len();
+    loop {
+        while end > 0 && unbalanced_close(&value[..end]) {
+            end -= 1;
+        }
+        let backslashes = value[..end]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'\\')
+            .count();
+        if backslashes % 2 == 1 {
+            end -= 1;
+            continue;
+        }
+        return end;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{kv_value_len, unquote_span};
+
+    #[test]
+    fn kv_values_drop_trailing_structure_only() {
+        fn len(v: &str) -> &str {
+            &v[..kv_value_len(v.as_bytes())]
+        }
+        assert_eq!(len("s3cr3t"), "s3cr3t");
+        assert_eq!(len("s3cr3t}"), "s3cr3t");
+        assert_eq!(len("s3cr3t]}"), "s3cr3t");
+        assert_eq!(len(r"s3cr3t\"), "s3cr3t");
+        assert_eq!(len(r"s3cr3t}\"), "s3cr3t");
+        assert_eq!(len(r"s3cr3t\\"), r"s3cr3t\\");
+        assert_eq!(len(r"s3\cr3t"), r"s3\cr3t");
+        assert_eq!(len("s3}cr3t"), "s3}cr3t");
+        assert_eq!(len("}]"), "");
+        assert_eq!(len("${db.password}"), "${db.password}");
+        assert_eq!(len("${db.password}}"), "${db.password}");
+        assert_eq!(len("a[0]]"), "a[0]");
+    }
+
+    #[test]
+    fn quoted_spans_lose_their_quotes() {
+        let w = br#"a="x1" b='y2' c=`z3` d="q' e="""#;
+        let span = |s: &str| {
+            let i = w.windows(s.len()).position(|x| x == s.as_bytes()).unwrap();
+            let (a, b) = unquote_span(w, (i, i + s.len()));
+            std::str::from_utf8(&w[a..b]).unwrap().to_owned()
+        };
+        assert_eq!(span(r#""x1""#), "x1");
+        assert_eq!(span("'y2'"), "y2");
+        assert_eq!(span("`z3`"), "z3");
+        assert_eq!(span(r#""q'"#), r#""q'"#);
+        assert_eq!(span(r#""""#), r#""""#);
     }
 }

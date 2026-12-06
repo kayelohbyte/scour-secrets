@@ -242,6 +242,54 @@ fn pre_commit_scan_is_not_fooled_by_a_file_named_like_a_flag() {
     commit_blocked(&r, "flag-named");
 }
 
+/// A file named `-` is a file, not standard input.
+#[test]
+fn pre_commit_scan_checks_a_file_named_dash() {
+    let r = Repo::new();
+    r.install(&[]);
+    r.write("-", &format!("token {TOKEN}\n"));
+    r.git(&["add", "--", "-"]);
+    commit_blocked(&r, "dash");
+}
+
+#[test]
+fn pre_push_scan_checks_a_file_named_dash() {
+    let r = Repo::new();
+    let remote = r.home.join("remote.git");
+    assert!(r
+        .cmd("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    r.install(&["--hook", "pre-push"]);
+    r.write("-", &format!("token {TOKEN}\n"));
+    r.git(&["add", "--", "-"]);
+    commit_ok(&r, "dash");
+    let out = r.git(&["push", "-q", "origin", "main"]);
+    assert!(!out.status.success(), "push must be blocked");
+    assert!(stderr(&out).contains("push blocked"), "{}", stderr(&out));
+}
+
+#[test]
+fn pre_commit_sanitize_rewrites_a_file_named_dash() {
+    let r = Repo::new();
+    r.install(&["--mode", "sanitize"]);
+    r.write("-", &format!("token {TOKEN}\n"));
+    r.git(&["add", "--", "-"]);
+    commit_ok(&r, "dash");
+    let committed = r.git(&["show", "HEAD:-"]);
+    let committed = String::from_utf8_lossy(&committed.stdout);
+    assert!(committed.starts_with("token "), "{committed}");
+    assert!(
+        !committed.contains(TOKEN),
+        "original committed: {committed}"
+    );
+}
+
 #[test]
 fn pre_commit_scan_checks_renamed_files() {
     let r = Repo::new();
