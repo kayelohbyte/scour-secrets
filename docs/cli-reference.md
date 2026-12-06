@@ -699,8 +699,8 @@ scour-secrets template k8s -o k8s-secrets.yaml
 
 ### `scour-secrets mcp`
 
-Run the MCP (Model Context Protocol) server. Requires the `mcp` cargo
-feature (included in release binaries; needs Rust 1.88 to build).
+Run the MCP (Model Context Protocol) server. Built in by default (cargo
+feature `mcp`).
 
 ```
 scour-secrets mcp [--http [PORT]]
@@ -712,7 +712,7 @@ scour-secrets mcp [--http [PORT]]
 | `-h, --help` | Print help. |
 
 Tools, prompts and the environment variables the server reads are described
-in [mcp.md](mcp.md#built-in-server-scour-secrets-mcp).
+in [mcp.md](mcp.md).
 
 ### Default Mode — Sanitize
 

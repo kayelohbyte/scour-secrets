@@ -4,7 +4,7 @@
 [![crates.io](https://img.shields.io/crates/v/scour-secrets)](https://crates.io/crates/scour-secrets)
 [![docs.rs](https://img.shields.io/docsrs/scour-secrets)](https://docs.rs/scour-secrets)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![MSRV](https://img.shields.io/badge/rust-1.86%2B-blue.svg)]()
+[![MSRV](https://img.shields.io/badge/rust-1.89%2B-blue.svg)]()
 
 Scrub sensitive data from logs and configs before sharing them — with support teams, vendors, or AI tools.
 
@@ -20,17 +20,16 @@ Works as a **CLI**, a **Rust library**, and an **MCP server** — so AI assistan
 
 Install the MCP server and your AI assistant can sanitize files directly — secrets stay inside the audited Rust process and never enter the context window.
 
-**Step 1 — Install the binaries**
+**Step 1 — Install the binary**
 
-Download `scour-secrets` and `scour-secrets-mcp` for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page and place them on your `$PATH` (e.g. `/usr/local/bin/`). No Deno or Node required — the runtime is embedded.
+Download `scour-secrets` for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page and place it on your `$PATH` (e.g. `/usr/local/bin/`), or run `cargo install scour-secrets`. The MCP server is built in: it is the `scour-secrets mcp` subcommand.
 
 **Step 2 — Register with your AI tool**
 
 **Claude Code:**
 
 ```bash
-claude mcp add scour-secrets /usr/local/bin/scour-secrets-mcp \
-  -e SCOUR_SECRETS_BIN=/usr/local/bin/scour-secrets
+claude mcp add scour-secrets -- /usr/local/bin/scour-secrets mcp
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`):
@@ -39,14 +38,12 @@ claude mcp add scour-secrets /usr/local/bin/scour-secrets-mcp \
 {
   "mcpServers": {
     "scour-secrets": {
-      "command": "/usr/local/bin/scour-secrets-mcp",
-      "env": { "SCOUR_SECRETS_BIN": "/usr/local/bin/scour-secrets" }
+      "command": "/usr/local/bin/scour-secrets",
+      "args": ["mcp"]
     }
   }
 }
 ```
-
-The `scour-secrets` binary also has the server built in: register `scour-secrets mcp` instead (for Claude Code, `claude mcp add scour-secrets -- /usr/local/bin/scour-secrets mcp`). See [docs/mcp.md](docs/mcp.md#built-in-server-scour-secrets-mcp).
 
 Once connected, the assistant can sanitize inline text or files, scan for leaks without modifying anything, or produce a pre-structured prompt ready for incident triage or config review. See [docs/mcp.md](docs/mcp.md) for the full tool reference, all parameter examples, and setup instructions for Cursor, Neovim, and OpenCode.
 
@@ -76,8 +73,6 @@ cargo build --release
 ```bash
 cargo add scour-secrets
 ```
-
-**MCP binary:** Download `scour-secrets-mcp` for your platform from the [Releases](https://github.com/kayelohbyte/scour-secrets/releases) page — no Deno or Node required, the runtime is embedded.
 
 ---
 
@@ -441,7 +436,7 @@ Do not open a public issue for security-sensitive findings. Report privately via
 
 This project follows [Semantic Versioning](https://semver.org/). As of 0.8.0, the public library API and CLI interface are considered stable. Breaking changes will be avoided but may occur in minor releases until 1.0.0.
 
-The MSRV is **1.86** (stable toolchain), declared under `rust-version` in `Cargo.toml` and enforced in CI. **MSRV policy:** raising the MSRV is treated as a **minor** version bump (noted in the changelog), not a breaking change, and it is only raised when a dependency or a required language feature makes it necessary.
+The MSRV is **1.89** (stable toolchain), declared under `rust-version` in `Cargo.toml` and enforced in CI. **MSRV policy:** raising the MSRV is treated as a **minor** version bump (noted in the changelog), not a breaking change, and it is only raised when a dependency or a required language feature makes it necessary.
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 

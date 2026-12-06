@@ -107,8 +107,8 @@ users would want it by default_.
 
 ## 9. MSRV changes require justification
 
-The minimum supported Rust version is **1.86**, pinned by the
-dependency tree (current `clap`/transitive crates require it) and
+The minimum supported Rust version is **1.89**, pinned by the
+dependency tree (`uuid` via `rmcp` requires it) and
 enforced by the MSRV jobs in CI. Raising the MSRV forces every
 downstream user to update their toolchain. It is acceptable when a
 dependency genuinely requires it or a language feature materially
@@ -137,7 +137,7 @@ will be asked to add them before merge.
 - A reversible pseudonymization tool.
 - A tool for operating on data in transit (it reads files or stdin; it does
   not run as a network proxy or man-in-the-middle interceptor). The optional
-  HTTP daemon mode (`scour-secrets-mcp --http`) is a local-only control interface
+  HTTP daemon mode (`scour-secrets mcp --http`) is a local-only control interface
   for AI tooling and does not process data in transit.
 - An encryption tool (secrets files use AES-256-GCM for the pattern store,
   but the sanitized output itself is not encrypted).

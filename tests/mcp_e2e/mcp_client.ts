@@ -1,10 +1,9 @@
 /**
  * Minimal MCP stdio client.
  *
- * Spawns the scour-secrets-engine MCP server as a subprocess, performs the JSON-RPC
- * handshake (initialize → notifications/initialized), and exposes send/notify.
- * Shared by the automated suite (test-direct.ts) and the manual probe CLI
- * (probe.ts) so there is a single source of truth for the protocol framing.
+ * Spawns `scour-secrets mcp` as a subprocess, performs the JSON-RPC handshake
+ * (initialize → notifications/initialized), and exposes send/notify for the
+ * end-to-end suite (test-direct.ts).
  */
 
 const enc = new TextEncoder();
@@ -86,38 +85,26 @@ export class McpSession {
 }
 
 export interface StdioOptions {
-  /** Path to the MCP server entrypoint (src/index.ts) or a compiled binary. */
+  /** Path to the `scour-secrets` binary. */
   serverPath: string;
-  /** Arguments for a compiled server (e.g. ["mcp"] for `scour-secrets mcp`). */
-  serverArgs?: string[];
-  /** Path to the `scour-secrets` binary the server shells out to. */
-  sanitizeBin: string;
+  /** Server arguments (["mcp"] for `scour-secrets mcp`). */
+  serverArgs: string[];
   /** Extra environment variables for the server process. */
   env?: Record<string, string>;
   /** Working directory for the server process (relative output paths resolve here). */
   cwd?: string;
-  /**
-   * When true, serverPath is executed directly (a compiled binary). When false
-   * (default) it is run via `deno run` with the standard permission set.
-   */
-  compiled?: boolean;
 }
 
 /** Spawn the server over stdio and complete the MCP handshake. */
 export async function startStdioSession(opts: StdioOptions): Promise<McpSession> {
-  const command = opts.compiled ? opts.serverPath : Deno.execPath();
-  const args = opts.compiled
-    ? (opts.serverArgs ?? [])
-    : ["run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", opts.serverPath];
-  const child = new Deno.Command(command, {
-    args,
+  const child = new Deno.Command(opts.serverPath, {
+    args: opts.serverArgs,
     cwd: opts.cwd,
     stdin: "piped",
     stdout: "piped",
     stderr: "null",
     env: {
       ...Deno.env.toObject(),
-      SCOUR_SECRETS_BIN: opts.sanitizeBin,
       SCOUR_SECRETS_LOG: "error",
       ...(opts.env ?? {}),
     },

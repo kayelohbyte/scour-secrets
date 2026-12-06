@@ -1,8 +1,7 @@
 //! End-to-end tests of `scour-secrets mcp` (cargo feature `mcp`).
 //!
-//! The full behavioural suite is `mcp/test-direct.ts`, run against this
-//! server with `SCOUR_SECRETS_MCP_SERVER_BIN`; these tests keep the protocol
-//! surface covered by `cargo test` alone.
+//! The full behavioural suite is `tests/mcp_e2e/test-direct.ts` (Deno);
+//! these tests keep the protocol surface covered by `cargo test` alone.
 #![cfg(feature = "mcp")]
 
 use serde_json::{json, Value};

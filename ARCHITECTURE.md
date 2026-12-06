@@ -108,35 +108,34 @@ Both subcommands resolve the password through a unified chain:
 
 ### MCP server
 
-The `mcp/` directory contains a TypeScript/Deno wrapper that exposes
-the CLI as a Model Context Protocol server:
+`scour-secrets mcp` (cargo feature `mcp`, on by default; code in
+`src/bin/scour/mcp/`) exposes the CLI as a Model Context Protocol server,
+built on rmcp:
 
 ```
 ┌─────────────────────────────────────────────────────┐
 │  MCP client (Claude Code / Cursor / Claude.ai)      │
 └─────────────────────┬───────────────────────────────┘
-                      │  stdio (JSON-RPC 2.0)
+                      │  stdio or Streamable HTTP (JSON-RPC 2.0)
 ┌─────────────────────▼───────────────────────────────┐
-│  mcp/src/index.ts  (Deno / TypeScript)              │
-│  • Validates inputs with Zod schemas                │
-│  • Writes sensitive data to mode-0600 temp files    │
-│  • Spawns `scour-secrets` binary as a subprocess         │
-│  • Reads sanitized output from temp files           │
-│  • Returns results via MCP protocol                 │
+│  scour-secrets mcp  (rmcp server)                   │
+│  • Validates inputs against JSON schemas            │
+│  • Applies path guards and the files denylist       │
+│  • Re-executes its own binary per tool call         │
+│  • Returns text + structuredContent                 │
 └─────────────────────┬───────────────────────────────┘
-                      │  subprocess (execve)
+                      │  subprocess (execve), scrubbed env
 ┌─────────────────────▼───────────────────────────────┐
-│  scour-secrets  (Rust CLI binary)                        │
+│  scour-secrets  (same binary, CLI mode)             │
 │  All sensitive data processing happens here         │
 └─────────────────────────────────────────────────────┘
 ```
 
-**Security boundary:** The TypeScript layer never inspects, logs, or
-retains the content it proxies. Sensitive data reaches the Rust binary
-via stdin or a temp file (never via argv), and leaves only via a
-temp-file path that the TypeScript layer reads once and then deletes.
-The Rust binary is the only component with access to secrets files,
-decryption keys, and pattern-matched values.
+**Security boundary:** The server process never logs or retains the
+content it proxies. Content reaches the child via its stdin and
+passwords via its environment (never via argv), and the child's memory
+goes back to the OS when it exits. Each child runs with a scrubbed
+environment and is killed when it overruns `SCOUR_SECRETS_MCP_TIMEOUT_MS`.
 
 **HTTP daemon mode (`--http`):** The server can run as a persistent
 local HTTP service binding to `127.0.0.1` (port 6277 by default,

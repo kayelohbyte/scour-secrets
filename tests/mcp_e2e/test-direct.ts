@@ -1,39 +1,29 @@
 #!/usr/bin/env -S deno run --allow-run --allow-env --allow-read --allow-write --allow-net
 /**
- * Comprehensive direct MCP feature tests.
+ * End-to-end tests of `scour-secrets mcp`, the built-in MCP server.
  *
- * Covers every tool, every parameter path, and every documented error case.
- * Runs standalone — no separate test framework needed.
+ * Covers every tool, every parameter path, and every documented error case
+ * over stdio and HTTP. Runs standalone — no separate test framework needed.
+ * Build with the `mcp` feature first (it is on by default):
  *
- *   SCOUR_SECRETS_BIN=./target/release/scour-secrets deno run \
- *     --allow-run --allow-env --allow-read --allow-write \
- *     mcp/test-direct.ts
+ *   cargo build --release
+ *   deno task --config tests/mcp_e2e/deno.json test   # or set SCOUR_SECRETS_BIN
  */
 
 import { join, resolve } from "@std/path";
-import { predictOutputName, uniquifyName } from "./src/naming.ts";
 import { McpSession, startStdioSession } from "./mcp_client.ts";
-import { scrubEnv } from "./src/env.ts";
 
-const MCP_SCRIPT = join(import.meta.dirname!, "src/index.ts");
-// When set, the suite drives the Rust server (`<bin> mcp`, cargo feature
-// `mcp`) instead of the Deno one, so both are held to the same contract.
-const RUST_SERVER_BIN = Deno.env.get("SCOUR_SECRETS_MCP_SERVER_BIN");
+// Resolve to absolute so the server starts even when a test runs it in a
+// different working directory (cwd override used by file-writing tool tests).
+const SCOUR_SECRETS_BIN = resolve(
+  Deno.env.get("SCOUR_SECRETS_BIN") ??
+    join(import.meta.dirname!, "../../target/release/scour-secrets"),
+);
 
 /** Command line that starts the server under test with `extra` arguments. */
 function serverCommand(extra: string[]): { cmd: string; args: string[] } {
-  if (RUST_SERVER_BIN) return { cmd: resolve(RUST_SERVER_BIN), args: ["mcp", ...extra] };
-  return {
-    cmd: Deno.execPath(),
-    args: ["run", "--allow-run", "--allow-env", "--allow-read", "--allow-write", "--allow-net", MCP_SCRIPT, ...extra],
-  };
+  return { cmd: SCOUR_SECRETS_BIN, args: ["mcp", ...extra] };
 }
-// Resolve to absolute so the server can locate the binary even when it runs in
-// a different working directory (cwd override used by file-writing tool tests).
-const SCOUR_SECRETS_BIN = resolve(
-  Deno.env.get("SCOUR_SECRETS_BIN") ??
-    join(import.meta.dirname!, "../target/release/scour-secrets"),
-);
 
 // ---------------------------------------------------------------------------
 // JSON-RPC session — stdio client lives in ./mcp_client.ts (shared with probe.ts)
@@ -46,10 +36,8 @@ const APPS_DIR = await Deno.makeTempDir({ prefix: "scour-mcp-test-apps-" });
 
 function startSession(extraEnv: Record<string, string> = {}, cwd?: string): Promise<McpSession> {
   return startStdioSession({
-    serverPath: RUST_SERVER_BIN ? resolve(RUST_SERVER_BIN) : MCP_SCRIPT,
-    serverArgs: RUST_SERVER_BIN ? ["mcp"] : undefined,
-    compiled: Boolean(RUST_SERVER_BIN),
-    sanitizeBin: SCOUR_SECRETS_BIN,
+    serverPath: SCOUR_SECRETS_BIN,
+    serverArgs: ["mcp"],
     env: { SCOUR_SECRETS_APPS_DIR: APPS_DIR, ...extraEnv },
     cwd,
   });
@@ -228,111 +216,6 @@ const tests: Array<{ name: string; fn: Fn; group: string }> = [];
 function test(group: string, name: string, fn: Fn) {
   tests.push({ group, name, fn });
 }
-
-// ===========================================================================
-// Pure unit tests — naming functions (no MCP session required)
-// ===========================================================================
-
-{
-  const eq = (actual: string, expected: string, label: string) => {
-    if (actual !== expected) {
-      throw new Error(`predictOutputName ${label}: expected "${expected}", got "${actual}"`);
-    }
-  };
-
-  // Archives — use ".sanitized." separator and preserve the full compound extension.
-  eq(predictOutputName("archive.tar.gz"),        "archive.sanitized.tar.gz",  ".tar.gz");
-  eq(predictOutputName("archive.TGZ"),           "archive.sanitized.tar.gz",  ".TGZ (case insensitive, normalised to .tar.gz)");
-  eq(predictOutputName("archive.tgz"),           "archive.sanitized.tar.gz",  ".tgz (normalised to .tar.gz)");
-  eq(predictOutputName("archive.tar"),           "archive.sanitized.tar",     ".tar");
-  eq(predictOutputName("archive.TAR"),           "archive.sanitized.tar",     ".TAR (case insensitive)");
-  eq(predictOutputName("archive.zip"),           "archive.sanitized.zip",     ".zip");
-  eq(predictOutputName("archive.ZIP"),           "archive.sanitized.zip",     ".ZIP (case insensitive)");
-  eq(predictOutputName("config.json.gz"),        "config.json.sanitized.gz",  "standalone .gz keeps inner extension");
-  eq(predictOutputName("app.log.1.GZ"),          "app.log.1.sanitized.gz",    ".GZ (case insensitive)");
-
-  // Compound stem stripping: "data.tar.gz" → stem "data", not "data.tar".
-  eq(predictOutputName("data.tar.gz"),           "data.sanitized.tar.gz",     "compound stem stripped correctly");
-  eq(predictOutputName("my.backup.tar.gz"),      "my.backup.sanitized.tar.gz","stem with interior dot");
-
-  // Path component stripped — only the basename matters.
-  eq(predictOutputName("/var/log/archive.tar.gz"), "archive.sanitized.tar.gz", "absolute path basename");
-  eq(predictOutputName("a/b/c/archive.tar"),       "archive.sanitized.tar",    "relative path basename");
-
-  // Plain files — use "-sanitized." separator (rsplit at last dot).
-  eq(predictOutputName("config.json"),           "config-sanitized.json",     ".json plain file");
-  eq(predictOutputName("report.txt"),            "report-sanitized.txt",      ".txt plain file");
-  eq(predictOutputName("app.log"),               "app-sanitized.log",         ".log plain file");
-  eq(predictOutputName("data.csv"),              "data-sanitized.csv",        ".csv plain file");
-
-  // No extension.
-  eq(predictOutputName("Makefile"),              "Makefile-sanitized",        "no extension");
-  eq(predictOutputName("noext"),                 "noext-sanitized",           "no extension (bare name)");
-
-  // Leading dot only — treated as no extension by lastIndexOf logic (dot at 0).
-  eq(predictOutputName(".hidden"),               ".hidden-sanitized",         "dot-file with no extension");
-}
-
-{
-  const eq = (actual: string, expected: string, label: string) => {
-    if (actual !== expected) {
-      throw new Error(`uniquifyName ${label}: expected "${expected}", got "${actual}"`);
-    }
-  };
-
-  // First use returns the name unchanged.
-  const u1 = new Set<string>();
-  eq(uniquifyName("archive.sanitized.tar.gz", u1), "archive.sanitized.tar.gz", "first use, no collision");
-
-  // Collision: suffix goes before the compound extension, not just ".gz".
-  const u2 = new Set(["archive.sanitized.tar.gz"]);
-  eq(uniquifyName("archive.sanitized.tar.gz", u2), "archive.sanitized_2.tar.gz", ".tar.gz collision → _2 before .tar.gz");
-
-  // Sequential collisions.
-  const u3 = new Set(["archive.sanitized.tar.gz", "archive.sanitized_2.tar.gz"]);
-  eq(uniquifyName("archive.sanitized.tar.gz", u3), "archive.sanitized_3.tar.gz", "sequential collision → _3");
-
-  // Plain files: suffix goes before the single extension.
-  const u4 = new Set(["config-sanitized.json"]);
-  eq(uniquifyName("config-sanitized.json", u4), "config-sanitized_2.json", "plain file collision → _2 before .json");
-
-  // No extension.
-  const u5 = new Set(["Makefile-sanitized"]);
-  eq(uniquifyName("Makefile-sanitized", u5), "Makefile-sanitized_2", "no-extension collision");
-}
-
-// Subprocess env scrubbing — a security property: parent-process secrets must
-// not reach the sanitize child. Pure function, no MCP session required.
-{
-  const fail = (label: string) => { throw new Error(`scrubEnv: ${label}`); };
-  const parent = {
-    PATH: "/usr/bin",
-    HOME: "/home/u",
-    LANG: "en_US.UTF-8",
-    AWS_SECRET_ACCESS_KEY: "LEAKED",
-    DATABASE_URL: "postgres://leak",
-    GITHUB_TOKEN: "ghp_leak",
-    SCOUR_SECRETS_SECRETS_DIR: "/var/sanitize",
-    SCOUR_SECRETS_LOG: "debug",
-  };
-  const out = scrubEnv(parent, { SCOUR_SECRETS_PASSWORD: "seed" });
-
-  // Secrets from the parent environment must be dropped.
-  for (const leaked of ["AWS_SECRET_ACCESS_KEY", "DATABASE_URL", "GITHUB_TOKEN"]) {
-    if (leaked in out) fail(`${leaked} must be dropped`);
-  }
-  // Runtime essentials forwarded.
-  if (out.PATH !== "/usr/bin") fail("PATH must be forwarded");
-  if (out.HOME !== "/home/u") fail("HOME must be forwarded");
-  // SCOUR_SECRETS_* forwarded so callers can configure via environment.
-  if (out.SCOUR_SECRETS_SECRETS_DIR !== "/var/sanitize") fail("SCOUR_SECRETS_* must be forwarded");
-  // SCOUR_SECRETS_LOG forced to error regardless of a chatty parent value.
-  if (out.SCOUR_SECRETS_LOG !== "error") fail("SCOUR_SECRETS_LOG must be forced to error");
-  // extraEnv applied.
-  if (out.SCOUR_SECRETS_PASSWORD !== "seed") fail("extraEnv must be applied");
-}
-
-console.log("  \x1b[32m✓\x1b[0m predictOutputName / uniquifyName unit tests passed\n");
 
 // ===========================================================================
 // sanitize tool
@@ -2092,10 +1975,6 @@ await session.close();
       await hs.close();
     });
 
-    // Note: WebStandardStreamableHTTPServerTransport is single-session by design.
-    // The daemon exits via onsessionclosed when the client sends DELETE, allowing
-    // the service manager to restart it for a fresh session on reconnect.
-
   } catch (e) {
     console.log(`  ${RED}✗${RESET} daemon startup failed: ${(e as Error).message}`);
     failed++;
@@ -2106,68 +1985,14 @@ await session.close();
 
   // --- session lifecycle (each test owns its own daemon) ---
 
-  if (RUST_SERVER_BIN) {
-    // The Rust server keeps one session per legacy client (and none for
-    // 2026-07-28 clients), so closing a session must NOT stop the daemon.
-    await httpTest("daemon keeps serving after a session is closed (DELETE)", async () => {
-      const p = await getFreePort();
-      const d = await startHttpDaemon(p, token);
-      try {
-        const hs1 = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
-        await hs1.close();
-        const hs2 = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
-        const r = toolText(await hs2.send("tools/call", {
-          name: "sanitize",
-          arguments: { content: "reconnect@example.com" },
-        }));
-        not(r, "reconnect@example.com");
-        await hs2.close();
-      } finally {
-        try { d.kill("SIGTERM"); } catch { /* already exited */ }
-        await d.status.catch(() => {});
-      }
-    });
-
-    await httpTest("two clients can hold sessions at once", async () => {
-      const p = await getFreePort();
-      const d = await startHttpDaemon(p, token);
-      try {
-        const a = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
-        const b = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
-        for (const sess of [a, b]) {
-          const r = toolText(await sess.send("tools/call", {
-            name: "sanitize",
-            arguments: { content: "both@example.com" },
-          }));
-          not(r, "both@example.com");
-        }
-        await a.close();
-        await b.close();
-      } finally {
-        try { d.kill("SIGTERM"); } catch { /* already exited */ }
-        await d.status.catch(() => {});
-      }
-    });
-  } else {
-  await httpTest("daemon exits with code 0 when session is closed (DELETE)", async () => {
+  // The Rust server keeps one session per legacy client (and none for
+  // 2026-07-28 clients), so closing a session must NOT stop the daemon.
+  await httpTest("daemon keeps serving after a session is closed (DELETE)", async () => {
     const p = await getFreePort();
     const d = await startHttpDaemon(p, token);
-    const hs = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
-    await hs.close(); // sends DELETE → onsessionclosed → Deno.exit(0)
-    const status = await d.status;
-    ok(status.code === 0, `expected exit code 0, got ${status.code}`);
-  });
-
-  await httpTest("new session accepted after daemon restart", async () => {
-    const p = await getFreePort();
-    // First session: connect, use, close
-    const d1 = await startHttpDaemon(p, token);
-    const hs1 = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
-    await hs1.close();
-    await d1.status; // wait for clean exit
-    // Second session: daemon restarted, must accept a fresh initialize
-    const d2 = await startHttpDaemon(p, token);
     try {
+      const hs1 = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
+      await hs1.close();
       const hs2 = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
       const r = toolText(await hs2.send("tools/call", {
         name: "sanitize",
@@ -2175,13 +2000,32 @@ await session.close();
       }));
       not(r, "reconnect@example.com");
       await hs2.close();
-      await d2.status.catch(() => {});
     } finally {
-      try { d2.kill("SIGTERM"); } catch { /* already exited */ }
-      await d2.status.catch(() => {});
+      try { d.kill("SIGTERM"); } catch { /* already exited */ }
+      await d.status.catch(() => {});
     }
   });
-  }
+
+  await httpTest("two clients can hold sessions at once", async () => {
+    const p = await getFreePort();
+    const d = await startHttpDaemon(p, token);
+    try {
+      const a = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
+      const b = await startHttpMcpSession(`http://127.0.0.1:${p}`, token);
+      for (const sess of [a, b]) {
+        const r = toolText(await sess.send("tools/call", {
+          name: "sanitize",
+          arguments: { content: "both@example.com" },
+        }));
+        not(r, "both@example.com");
+      }
+      await a.close();
+      await b.close();
+    } finally {
+      try { d.kill("SIGTERM"); } catch { /* already exited */ }
+      await d.status.catch(() => {});
+    }
+  });
 }
 
 console.log(

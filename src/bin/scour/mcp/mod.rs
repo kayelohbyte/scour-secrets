@@ -516,7 +516,7 @@ async fn serve_http(server: ScourServer, port: u16, token: &str) -> Result<(), (
         .await
         .map_err(|e| (format!("cannot listen on 127.0.0.1:{port}: {e}"), 1))?;
     let bound = listener.local_addr().map_or(port, |a| a.port());
-    eprintln!("scour-secrets-mcp daemon ready on 127.0.0.1:{bound}");
+    eprintln!("scour-secrets mcp daemon ready on 127.0.0.1:{bound}");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
