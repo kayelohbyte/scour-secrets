@@ -263,7 +263,7 @@ Each field rule specifies a key pattern to match and how to replace its value.
 
 | Pattern | Matches |
 |---------|---------|
-| `"password"` | Exact key `password` at any depth |
+| `"password"` | The key path `password` exactly: a top-level key only |
 | `"database.password"` | Exact dotted path `database.password` |
 | `"*.password"` | Any key ending in `.password`, or `password` itself |
 | `"db.*"` | Any key starting with `db.` |

@@ -15,27 +15,29 @@
     - "defaults/main.yml"
     - "defaults/main.yaml"
   fields:
-    - pattern: "ansible_password"
+    # `*.name` matches the variable at the top level and under any key, as in
+    # an inventory's `all.vars` block; a bare name matches the top level only.
+    - pattern: "*.ansible_password"
       category: custom:password
       label: ansible_password
-    - pattern: "ansible_become_password"
+    - pattern: "*.ansible_become_password"
       category: custom:password
       label: ansible_become_password
-    - pattern: "ansible_ssh_pass"
+    - pattern: "*.ansible_ssh_pass"
       category: custom:password
       label: ansible_ssh_pass
     # Become/sudo/su password aliases — the `*_password` glob below misses these
     # `*_pass` spellings, which still appear in inventories and older playbooks.
-    - pattern: "ansible_become_pass"
+    - pattern: "*.ansible_become_pass"
       category: custom:password
       label: ansible_become_pass
-    - pattern: "ansible_sudo_pass"
+    - pattern: "*.ansible_sudo_pass"
       category: custom:password
       label: ansible_sudo_pass
-    - pattern: "ansible_su_pass"
+    - pattern: "*.ansible_su_pass"
       category: custom:password
       label: ansible_su_pass
-    - pattern: "vault_password"
+    - pattern: "*.vault_password"
       category: auth_token
       label: ansible_vault_password
     - pattern: "*_password"

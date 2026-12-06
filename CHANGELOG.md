@@ -169,6 +169,12 @@ These are breaking: the old spellings are gone, with no alias.
 
 ### Fixed
 
+- **The ansible bundle finds connection passwords under any key.** Its
+  `ansible_*_pass` and `vault_password` rules matched top-level keys only,
+  so an inventory-style `all.vars.ansible_ssh_pass` was left in place.
+- **Docs: a bare field pattern matches a top-level key only.** The
+  structured-processing guide said `password` matched at any depth; use
+  `*.password` for that.
 - **The git hooks block commits and pushes with secrets again.** The scan
   hooks passed files through `xargs`, which turns the "secrets found" exit
   code 2 into 1 (macOS) or 123 (GNU); the hook only blocked on 2, so every
