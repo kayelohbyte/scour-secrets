@@ -11,13 +11,24 @@ use crate::apps::{builtin_app_names, user_apps_dir, validate_app_name, BUILTIN_A
 use crate::cli_args::{Cli, LogFormat, LogLevel};
 use crate::scanner_builder::build_scan_config;
 
-/// Initialise the `tracing` subscriber based on the `--log-format` flag.
-pub(crate) fn init_logging(log_format: LogFormat, log_level: LogLevel) {
+/// Initialise the `tracing` subscriber.
+///
+/// Level precedence: `flag_level` (an explicit `--log-level`), then the
+/// `SCOUR_SECRETS_LOG` environment variable, then `fallback` (a settings-file
+/// `log_level`, or the default).
+pub(crate) fn init_logging(
+    log_format: LogFormat,
+    flag_level: Option<LogLevel>,
+    fallback: LogLevel,
+) {
     use tracing_subscriber::fmt;
     use tracing_subscriber::EnvFilter;
 
-    let filter = EnvFilter::try_from_env("SCOUR_SECRETS_LOG")
-        .unwrap_or_else(|_| EnvFilter::new(log_level.as_str()));
+    let filter = match flag_level {
+        Some(level) => EnvFilter::new(level.as_str()),
+        None => EnvFilter::try_from_env("SCOUR_SECRETS_LOG")
+            .unwrap_or_else(|_| EnvFilter::new(fallback.as_str())),
+    };
 
     match log_format {
         LogFormat::Json => {

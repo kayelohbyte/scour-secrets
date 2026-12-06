@@ -55,6 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`scan --log-format` and `scan --log-level` now take effect**, as do
+  the `log_format` and `log_level` settings-file keys; logging used to
+  start before either was read. An explicit `--log-level` now beats
+  `SCOUR_SECRETS_LOG`, as `--help` always said; the variable still beats a
+  settings-file `log_level`.
+
 - **Two values never share a replacement.** Length-preserving replacements
   of short values have few possible outputs (a one-character value has 16),
   so two different values of one category could get the same placeholder.

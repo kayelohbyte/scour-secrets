@@ -262,6 +262,7 @@ scour-secrets scan [OPTIONS] [INPUT]...
 | `--findings` | Write per-file findings as NDJSON to stdout instead of human-readable log. One JSON object per file plus a summary line. Implies `--progress off`. |
 | `--threads <N>` | Worker thread count (default: auto). |
 | `--log-format <FMT>` | `human` (default) or `json`. |
+| `--log-level <LEVEL>` | `off`, `error`, `warn` (default), `info`, `debug`, or `trace`. Beats `SCOUR_SECRETS_LOG`. |
 | `--progress <MODE>` | Progress display mode: `auto` (default), `on`, or `off`. |
 
 **Exit codes:** `0` = clean, `2` = matches found, `1` = error.
@@ -749,6 +750,7 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 | `--only <PATTERN>` | | Keep only archive entries whose full path matches `PATTERN`. Must follow the archive path it applies to. Multiple `--only` flags accumulate. Combined with `--exclude`: `--only` narrows first, then `--exclude` removes. Only affects archive inputs; ignored for plain files. |
 | `--exclude <PATTERN>` | | Remove archive entries whose full path matches `PATTERN`. Must follow the archive path it applies to. Multiple `--exclude` flags accumulate. |
 | `--log-format <FMT>` | | Log output format: `human` (default) or `json`. |
+| `--log-level <LEVEL>` | | Log level: `off`, `error`, `warn` (default), `info`, `debug`, or `trace`. |
 | `--progress <MODE>` | | Progress display mode: `auto`, `on`, or `off`. Default: `auto`. |
 | `--quiet` | | Suppress the post-run redaction summary and all decorative stderr output. Implies `--progress off`. Use in scripts or pipelines where only the exit code matters. |
 | `--extract-context` | | After sanitizing, scan the output for error/warning/failure keywords and embed matching lines with surrounding context in the JSON report. Each file entry in `files[]` gets its own `log_context` object. Requires `--report`. Has no effect without `--report`. For stdout paths larger than 256 MiB the flag is silently skipped (use file output and the two-pass reader path instead). |
@@ -775,7 +777,7 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 
 > **Advanced / hidden flags:** `--chunk-size <BYTES>`, `--max-mappings <N>`, `--max-structured-size <BYTES>`, and `--progress-interval-ms <MS>` are performance-tuning flags that still work at runtime but are hidden from `--help`. `--max-archive-depth <N>` is also hidden from `--help` but widely useful (see table row above). Use these only when the defaults are insufficient for your workload.
 
-Log level is controlled via the `SCOUR_SECRETS_LOG` environment variable (e.g. `SCOUR_SECRETS_LOG=debug`).
+The log level comes from `--log-level` when given, then the `SCOUR_SECRETS_LOG` environment variable (e.g. `SCOUR_SECRETS_LOG=debug`), then the settings-file `log_level`, then `warn`.
 
 #### Archive Entry Filtering (`--only` / `--exclude`)
 

@@ -83,7 +83,13 @@ pub(crate) fn run_sanitize(
     }
 
     let cli_snapshot = CliConfigSnapshot::capture(&cli);
+    let flag_log_level = cli.log_level;
     let mut cli = config_layer::merge_settings(cli);
+    crate::input::init_logging(
+        cli.effective_log_format(),
+        flag_log_level,
+        cli.effective_log_level(),
+    );
 
     validate_args(&cli).map_err(|e| (e, 1))?;
 

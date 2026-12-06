@@ -119,7 +119,15 @@ fn run() -> Result<(), (String, i32)> {
 
     let cli = Cli::parse_from(std::iter::once(OsString::from("scour-secrets")).chain(cleaned_args));
 
-    input::init_logging(cli.effective_log_format(), cli.effective_log_level());
+    // Sanitize runs (default mode and `scan`) start logging themselves, once
+    // the settings layers are merged; every other command starts it here.
+    if !matches!(cli.command, None | Some(SubCommand::Scan(_))) {
+        input::init_logging(
+            cli.effective_log_format(),
+            cli.log_level,
+            cli_args::LogLevel::default(),
+        );
+    }
 
     match &cli.command {
         Some(SubCommand::Encrypt(args)) => return crypto::run_encrypt(args),

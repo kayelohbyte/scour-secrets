@@ -352,7 +352,7 @@ pub(crate) struct Cli {
     #[arg(long, value_enum, value_name = "FMT")]
     pub(crate) log_format: Option<LogFormat>,
 
-    /// Log level (default: warn). SCOUR_SECRETS_LOG, when set, takes precedence.
+    /// Log level (default: warn). Overrides SCOUR_SECRETS_LOG.
     #[arg(long, value_enum, value_name = "LEVEL")]
     pub(crate) log_level: Option<LogLevel>,
 
@@ -913,7 +913,7 @@ pub(crate) struct ScanArgs {
     #[arg(long, value_enum, value_name = "FMT")]
     pub(crate) log_format: Option<LogFormat>,
 
-    /// Log level (default: warn). SCOUR_SECRETS_LOG, when set, takes precedence.
+    /// Log level (default: warn). Overrides SCOUR_SECRETS_LOG.
     #[arg(long, value_enum, value_name = "LEVEL")]
     pub(crate) log_level: Option<LogLevel>,
 
