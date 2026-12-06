@@ -1052,8 +1052,8 @@ mod tests {
         };
         let flags = build_hook_flags(&args);
         assert!(
-            flags.contains("-s 'my secrets/file.yaml'"),
-            "space in path must be single-quoted: got {flags}"
+            flags.contains("-s \"$_root\"/'my secrets/file.yaml'"),
+            "a relative path resolves from the repo root, single-quoted: got {flags}"
         );
     }
 

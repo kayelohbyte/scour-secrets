@@ -115,13 +115,22 @@ These are breaking: the old spellings are gone, with no alias.
   commit went through. This was broken since 0.9.0. A scan that fails now
   blocks too, instead of printing "unexpected exit code" and letting the
   commit through. The pre-push hook also lost its file list (a shell
-  variable cannot hold NUL bytes) and, for a new branch, only looked at the
-  tip commit; it now scans every file touched by commits no remote has.
-  Re-run `scour-secrets install-hook` (with the same options) to update an
-  installed hook.
+  variable cannot hold NUL bytes). Re-run `scour-secrets install-hook`
+  (with the same options) to update an installed hook. The rewritten hooks
+  also close older gaps:
+  - pre-commit scans the staged content (what the commit will contain),
+    not the working tree, and includes renamed and type-changed files;
+  - pre-push scans every commit being pushed as committed, so a secret
+    added and later removed still blocks; merges are scanned for what
+    differs from every parent;
+  - a file named like a flag (`--help`) is scanned as a file, not parsed as
+    an option, in every hook;
+  - a relative `-s` path resolves against the repository root, and the
+    repository's `.scour-secrets.yaml` applies.
 - **The sanitize-mode hook commits sanitized files.** It ran with
   `--output .`, which writes `*-sanitized` copies at the repo root, and
-  then re-staged the untouched originals. It now uses `--in-place`.
+  then re-staged the untouched originals. It now uses `--in-place`, which
+  skips symlinks instead of replacing them with a regular file.
 - **`--app gitlab` no longer learns common words as names.** Scanner
   probes in the workhorse log (`/version`, `/config`, `/text`,
   `/actuator/gateway/routes`) were read as group and project names,

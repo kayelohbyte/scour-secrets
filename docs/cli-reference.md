@@ -373,7 +373,7 @@ Example:
 
 ### `scour-secrets install-hook`
 
-Install a git hook that scans staged files for secrets before each commit (or push). The default secrets file is created automatically on the first plain `scour-secrets` run — no prior setup required. The installed script is plain POSIX sh — no external dependencies beyond `scour-secrets` itself. If `scour-secrets` is not in PATH the hook silently passes so teammates who haven't installed the tool are unaffected.
+Install a git hook that scans for secrets before each commit (or push). The pre-commit hook scans the staged content of every added, copied, modified, renamed or type-changed file — what the commit will contain, not the working tree. The pre-push hook scans every commit being pushed as committed, so a secret added in one commit and removed in a later one still blocks the push; for a merge it scans what differs from every parent. Symlinks are scanned as their target path, never followed. A relative `-s` path resolves against the repository root, and the repository's `.scour-secrets.yaml` applies. The default secrets file is created automatically on the first plain `scour-secrets` run — no prior setup required. The installed script is plain POSIX sh — no external dependencies beyond `scour-secrets` itself. If `scour-secrets` is not in PATH the hook silently passes so teammates who haven't installed the tool are unaffected.
 
 **Windows note:** The hook script uses POSIX sh syntax and requires [Git for Windows](https://git-scm.com/download/win) (which bundles Git Bash). It will not execute under cmd.exe or PowerShell directly. Git for Windows is the standard git installation on Windows and executes hooks via its bundled shell automatically.
 
@@ -384,7 +384,7 @@ scour-secrets install-hook [OPTIONS]
 | Flag | Description |
 |------|-------------|
 | `--hook <pre-commit\|pre-push>` | Git hook to install (default: `pre-commit`). |
-| `--mode <scan\|sanitize>` | `scan` (default) blocks the commit if secrets are found without modifying anything; a scan that fails (for example on a staged file it cannot read) blocks it too. `sanitize` rewrites staged files in place (`--in-place`) and re-stages them — committed content will differ from what you typed. |
+| `--mode <scan\|sanitize>` | `scan` (default) blocks the commit if secrets are found without modifying anything; a scan that fails (for example on a staged file it cannot read) blocks it too. `sanitize` rewrites staged files in place (`--in-place`) and re-stages them — committed content will differ from what you typed, and the whole working-tree file is re-staged, including changes you had not staged. |
 | `--app <APPS>` | App bundles to load in addition to the default secrets file. Comma-separated (e.g. `gitlab,kubernetes`). Repeatable. |
 | `-s, --secrets <FILE>` | Path to a custom secrets file to bake into the hook (overrides the auto-loaded default). |
 | `--global` | Install globally for all repositories via `~/.config/git/hooks/` (or the value of `git config --global core.hooksPath`). |
@@ -732,7 +732,7 @@ When neither `-s`/`--secrets-file` nor `--app` is provided, the built-in pattern
 |-----------------|-------|-------------|
 | `[INPUT]...` | | One or more paths to sanitize. Any mix of plain files, structured files, and archives is accepted. Omit to read from stdin; use `-` to include stdin alongside file paths. `-` may appear at most once. |
 | `-o, --output <FILE>` | `-o` | Output path. For a **single input stream** this is the output file path. For **multiple inputs** this is treated as an output directory (created automatically if absent); output files are written there instead. |
-| `--in-place` | | Rewrite each input file with its sanitized version. Each write is atomic and keeps the file's permissions; directory inputs are rewritten file by file. Cannot be combined with `--output`, `--dry-run` or stdin input. The sanitize-mode git hook uses it. |}
+| `--in-place` | | Rewrite each input file with its sanitized version. Each write is atomic and keeps the file's permissions; directory inputs are rewritten file by file. Cannot be combined with `--output`, `--dry-run` or stdin input. Symlinks are skipped with a warning. The sanitize-mode git hook uses it. |
 | `-s, --secrets-file <FILE>` | `-s` | Path to a secrets file. Plaintext (`.json`, `.yaml`, `.toml`) is loaded directly by default. Use `--encrypted-secrets` to decrypt an AES-256-GCM encrypted file. |
 | `-p, --password` | `-p` | Trigger an interactive password prompt (masked input, never echoed). Requires `--encrypted-secrets`. Providing this flag without `--encrypted-secrets` is an error. For non-interactive automation use `--password-file` or `SCOUR_SECRETS_PASSWORD` instead. |
 | `-P, --password-file <FILE>` | `-P` | Read the decryption password from a file. Requires `--encrypted-secrets`. The file must have permissions `0600` or `0400` (owner-only). Trailing newline is stripped. |

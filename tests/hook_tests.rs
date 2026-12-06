@@ -217,3 +217,150 @@ fn pre_commit_sanitize_commits_redacted_files_in_place() {
         .mode();
     assert_eq!(mode & 0o777, 0o755, "file mode kept");
 }
+
+fn commit_ok(r: &Repo, msg: &str) {
+    let out = r.git(&["commit", "-q", "-m", msg]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+fn commit_blocked(r: &Repo, msg: &str) {
+    let before = r.commit_count();
+    let out = r.git(&["commit", "-q", "-m", msg]);
+    assert!(!out.status.success(), "commit must be blocked");
+    assert!(stderr(&out).contains("commit blocked"), "{}", stderr(&out));
+    assert_eq!(r.commit_count(), before);
+}
+
+/// A staged file named like a flag must not turn the scan into `--help`.
+#[test]
+fn pre_commit_scan_is_not_fooled_by_a_file_named_like_a_flag() {
+    let r = Repo::new();
+    r.install(&[]);
+    r.write("--help", "harmless\n");
+    r.write("leak.txt", &format!("token {TOKEN}\n"));
+    r.git(&["add", "--", "--help", "leak.txt"]);
+    commit_blocked(&r, "flag-named");
+}
+
+#[test]
+fn pre_commit_scan_checks_renamed_files() {
+    let r = Repo::new();
+    let body = "line one of a config\nline two of a config\nline three\nline four\n";
+    r.write("cfg.txt", body);
+    r.git(&["add", "."]);
+    commit_ok(&r, "base");
+    r.install(&[]);
+    r.git(&["mv", "cfg.txt", "cfg2.txt"]);
+    r.write("cfg2.txt", &format!("{body}token {TOKEN}\n"));
+    r.git(&["add", "cfg2.txt"]);
+    let status = r.git(&["diff", "--cached", "--name-status"]);
+    assert!(
+        String::from_utf8_lossy(&status.stdout).starts_with('R'),
+        "test needs a rename: {}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+    commit_blocked(&r, "rename");
+}
+
+/// The commit takes the staged blob, so that is what must be scanned: a
+/// secret staged and then removed from the working tree is still committed.
+#[test]
+fn pre_commit_scan_checks_staged_content_not_the_working_tree() {
+    let r = Repo::new();
+    r.install(&[]);
+    r.write("a.txt", &format!("token {TOKEN}\n"));
+    r.git(&["add", "a.txt"]);
+    r.write("a.txt", "clean now\n");
+    commit_blocked(&r, "staged secret");
+}
+
+#[test]
+fn pre_commit_scan_ignores_unstaged_secrets() {
+    let r = Repo::new();
+    r.install(&[]);
+    r.write("a.txt", "clean\n");
+    r.git(&["add", "a.txt"]);
+    r.write("a.txt", &format!("token {TOKEN}\n"));
+    commit_ok(&r, "clean staged");
+}
+
+/// A relative `-s` path names a file in the repository, wherever the hook
+/// runs its scan from.
+#[test]
+fn pre_commit_scan_resolves_a_relative_secrets_file_from_the_repo_root() {
+    let r = Repo::new();
+    r.write(
+        "team-secrets.yaml",
+        "- pattern: Zq9TeamCanary77\n  kind: literal\n  category: custom:canary\n",
+    );
+    r.install(&["-s", "team-secrets.yaml"]);
+    r.write("notes/a.txt", "says Zq9TeamCanary77 here\n");
+    r.git(&["add", "notes/a.txt"]);
+    commit_blocked(&r, "custom literal");
+}
+
+#[test]
+fn pre_push_scan_blocks_a_secret_removed_in_a_later_commit() {
+    let r = Repo::new();
+    let remote = r.home.join("remote.git");
+    assert!(r
+        .cmd("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    r.install(&["--hook", "pre-push"]);
+    r.write("a.txt", &format!("token {TOKEN}\n"));
+    r.git(&["add", "."]);
+    commit_ok(&r, "add secret");
+    r.write("a.txt", "removed\n");
+    r.git(&["add", "."]);
+    commit_ok(&r, "remove secret");
+    let out = r.git(&["push", "-q", "origin", "main"]);
+    assert!(!out.status.success(), "push must be blocked");
+    assert!(stderr(&out).contains("push blocked"), "{}", stderr(&out));
+}
+
+#[test]
+fn pre_push_scan_allows_a_clean_push_and_scans_only_new_commits() {
+    let r = Repo::new();
+    let remote = r.home.join("remote.git");
+    assert!(r
+        .cmd("git")
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    r.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    // Already on the remote before the hook exists: not this push's concern.
+    r.write("old.txt", &format!("token {TOKEN}\n"));
+    r.git(&["add", "."]);
+    commit_ok(&r, "old");
+    assert!(r.git(&["push", "-q", "origin", "main"]).status.success());
+    r.install(&["--hook", "pre-push"]);
+    r.write("new.txt", "clean\n");
+    r.git(&["add", "."]);
+    commit_ok(&r, "new");
+    let out = r.git(&["push", "-q", "origin", "main"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn pre_commit_sanitize_leaves_symlinks_alone() {
+    let r = Repo::new();
+    r.install(&["--mode", "sanitize"]);
+    r.write("target.txt", "plain\n");
+    std::os::unix::fs::symlink("target.txt", r.dir.join("link.txt")).unwrap();
+    r.write("leak.txt", &format!("token {TOKEN}\n"));
+    r.git(&["add", "."]);
+    commit_ok(&r, "with link");
+    let meta = fs::symlink_metadata(r.dir.join("link.txt")).unwrap();
+    assert!(meta.file_type().is_symlink(), "link must stay a symlink");
+    let committed = r.git(&["show", "HEAD:leak.txt"]);
+    assert!(!String::from_utf8_lossy(&committed.stdout).contains(TOKEN));
+}

@@ -491,6 +491,17 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
     };
 
     for ei in expanded {
+        // Rewriting a symlink in place would replace the link with a regular
+        // file and leave the file it points to untouched. Its own content is
+        // only the target path.
+        if cli.in_place && fs::symlink_metadata(&ei.path).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            warn!(
+                path = %ei.path.display(),
+                "--in-place skips a symlink; sanitize the file it points to instead"
+            );
+            continue;
+        }
         let planned_out = if cli.in_place {
             ei.path.clone()
         } else if let Some(ref root) = ei.dir_root {
