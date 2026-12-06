@@ -113,14 +113,15 @@ pub(crate) struct SanitizeConfig {
 // Global settings (~/.config/scour-secrets/settings.yaml)
 // ---------------------------------------------------------------------------
 
-/// Load `~/.config/scour-secrets/settings.yaml`. Silently returns defaults when
-/// absent or unreadable. Set `SCOUR_SECRETS_NO_SETTINGS=1` to skip entirely.
-pub(crate) fn load_settings() -> SanitizeConfig {
+/// Load `~/.config/scour-secrets/settings.yaml`. Returns defaults when it is
+/// absent, and an error when it exists but cannot be read or parsed. Set
+/// `SCOUR_SECRETS_NO_SETTINGS=1` to skip it entirely.
+pub(crate) fn load_settings() -> Result<SanitizeConfig, String> {
     if std::env::var("SCOUR_SECRETS_NO_SETTINGS").as_deref() == Ok("1") {
-        return SanitizeConfig::default();
+        return Ok(SanitizeConfig::default());
     }
     let path = global_settings_path();
-    load_yaml_config(&path, "settings")
+    load_yaml_config(&path, "settings file")
 }
 
 // ---------------------------------------------------------------------------
@@ -164,38 +165,36 @@ pub(crate) fn find_project_config() -> Option<PathBuf> {
 
 /// Parse a `.scour-secrets.yaml` file. Returns `(config, config_dir)` so relative
 /// paths inside the file can be resolved against the file's location.
-/// Silently returns defaults on read or parse error.
-pub(crate) fn load_project_config(path: &Path) -> (SanitizeConfig, PathBuf) {
+/// A file that cannot be read or parsed is an error.
+pub(crate) fn load_project_config(path: &Path) -> Result<(SanitizeConfig, PathBuf), String> {
     let config_dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-    (load_yaml_config(path, "project config"), config_dir)
+    Ok((load_yaml_config(path, "project config")?, config_dir))
 }
 
 // ---------------------------------------------------------------------------
 // Shared YAML loader
 // ---------------------------------------------------------------------------
 
-fn load_yaml_config(path: &Path, label: &str) -> SanitizeConfig {
+/// Load one config layer. A missing file is an empty layer. A file that
+/// exists but cannot be read or parsed is an error: ignoring it would drop
+/// settings such as `strict` or `exclude_path` without the user noticing.
+fn load_yaml_config(path: &Path, label: &str) -> Result<SanitizeConfig, String> {
     if !path.exists() {
-        return SanitizeConfig::default();
+        return Ok(SanitizeConfig::default());
     }
-    match fs::read_to_string(path) {
-        Ok(text) => serde_yaml_ng::from_str(&text).unwrap_or_else(|e| {
-            eprintln!(
-                "warning: could not parse {} {}: {e} — ignoring",
-                label,
-                path.display()
-            );
-            SanitizeConfig::default()
-        }),
-        Err(e) => {
-            eprintln!(
-                "warning: could not read {} {}: {e} — ignoring",
-                label,
-                path.display()
-            );
-            SanitizeConfig::default()
-        }
-    }
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("could not read {label} {}: {e}", path.display()))?;
+    serde_yaml_ng::from_str(&text).map_err(|e| {
+        format!(
+            "could not parse {label} {}: {e}. Fix the file, or skip it with {}=1",
+            path.display(),
+            if label == "settings file" {
+                "SCOUR_SECRETS_NO_SETTINGS"
+            } else {
+                "SCOUR_SECRETS_NO_CONFIG"
+            }
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +348,7 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
         println!(" (not found — run 'scour-secrets init-hook' to create it)");
     } else {
         println!();
-        let s = load_settings();
+        let s = load_settings().map_err(|e| (e, 1))?;
         show_config_fields(&s, None);
     }
 
@@ -395,7 +394,7 @@ pub(crate) fn run_show_config() -> Result<(), (String, i32)> {
         }
         Some(ref path) => {
             println!("Project config: {}", path.display());
-            let (pc, config_dir) = load_project_config(path);
+            let (pc, config_dir) = load_project_config(path).map_err(|e| (e, 1))?;
             show_config_fields(&pc, Some(&config_dir));
         }
     }
@@ -615,7 +614,7 @@ quiet: true
 "#,
         )
         .unwrap();
-        let (cfg, cfg_dir) = load_project_config(&path);
+        let (cfg, cfg_dir) = load_project_config(&path).unwrap();
         assert_eq!(cfg.app, vec!["gitlab", "kubernetes"]);
         assert_eq!(cfg.allow, vec!["localhost", "*.internal"]);
         assert_eq!(cfg.exclude_path, vec!["*.test.yaml"]);
@@ -654,7 +653,7 @@ quiet: true
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".scour-secrets.yaml");
         fs::write(&path, "app:\n  - gitlab\nfail_on_match: true\n").unwrap();
-        let (cfg, _) = load_project_config(&path);
+        let (cfg, _) = load_project_config(&path).unwrap();
         assert_eq!(cfg.app, vec!["gitlab"]);
         assert_eq!(cfg.fail_on_match, Some(true));
         assert!(cfg.strict.is_none());
@@ -662,13 +661,16 @@ quiet: true
     }
 
     #[test]
-    fn load_project_config_returns_default_on_invalid_yaml() {
+    fn load_project_config_rejects_invalid_yaml() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".scour-secrets.yaml");
         fs::write(&path, "this: is: not: valid: ][[[").unwrap();
-        let (cfg, _) = load_project_config(&path);
-        assert!(cfg.app.is_empty());
-        assert!(cfg.fail_on_match.is_none());
+        let err = load_project_config(&path).unwrap_err();
+        assert!(
+            err.contains("could not parse project config") && err.contains(".scour-secrets.yaml"),
+            "{err}"
+        );
+        assert!(err.contains("SCOUR_SECRETS_NO_CONFIG"), "{err}");
     }
 
     #[test]
@@ -676,7 +678,7 @@ quiet: true
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(".scour-secrets.yaml");
         fs::write(&path, "secrets_file: secrets.yaml\n").unwrap();
-        let (cfg, cfg_dir) = load_project_config(&path);
+        let (cfg, cfg_dir) = load_project_config(&path).unwrap();
         assert_eq!(cfg.secrets_file, Some(PathBuf::from("secrets.yaml")));
         assert_eq!(cfg_dir, dir.path());
     }
@@ -687,7 +689,7 @@ quiet: true
     fn load_settings_skips_when_env_var_set() {
         let _guard = env_lock();
         std::env::set_var("SCOUR_SECRETS_NO_SETTINGS", "1");
-        let s = load_settings();
+        let s = load_settings().unwrap();
         std::env::remove_var("SCOUR_SECRETS_NO_SETTINGS");
         assert!(s.app.is_empty());
         assert!(s.allow.is_empty());
@@ -702,7 +704,7 @@ quiet: true
         std::env::set_var("APPDATA", dir.path());
         #[cfg(not(windows))]
         std::env::set_var("XDG_CONFIG_HOME", dir.path());
-        let s = load_settings();
+        let s = load_settings().unwrap();
         #[cfg(windows)]
         std::env::remove_var("APPDATA");
         #[cfg(not(windows))]
@@ -726,7 +728,7 @@ quiet: true
         std::env::set_var("APPDATA", dir.path());
         #[cfg(not(windows))]
         std::env::set_var("XDG_CONFIG_HOME", dir.path());
-        let s = load_settings();
+        let s = load_settings().unwrap();
         #[cfg(windows)]
         std::env::remove_var("APPDATA");
         #[cfg(not(windows))]
@@ -741,7 +743,7 @@ quiet: true
     }
 
     #[test]
-    fn load_settings_returns_default_on_malformed_yaml() {
+    fn load_settings_rejects_malformed_yaml() {
         let _guard = env_lock();
         let dir = tempfile::tempdir().unwrap();
         let config_dir = dir.path().join("scour-secrets");
@@ -756,12 +758,17 @@ quiet: true
         std::env::set_var("APPDATA", dir.path());
         #[cfg(not(windows))]
         std::env::set_var("XDG_CONFIG_HOME", dir.path());
-        let s = load_settings();
+        let res = load_settings();
         #[cfg(windows)]
         std::env::remove_var("APPDATA");
         #[cfg(not(windows))]
         std::env::remove_var("XDG_CONFIG_HOME");
-        assert!(s.app.is_empty());
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("could not parse settings file") && err.contains("settings.yaml"),
+            "{err}"
+        );
+        assert!(err.contains("SCOUR_SECRETS_NO_SETTINGS"), "{err}");
     }
 
     // ── find_project_config ──────────────────────────────────────────────────

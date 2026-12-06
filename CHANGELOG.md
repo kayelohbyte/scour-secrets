@@ -41,8 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **`-f/--format`, `--log-format` and `--log-level` take a fixed list of
   values**, shown in `--help` and checked when the command line is parsed,
   so a typo fails with the valid choices instead of a later error. A bad
-  `log_format` or `log_level` in a settings file now makes that file be
-  ignored with a warning, like any other mistyped key.
+  `log_format` or `log_level` in a settings file or project config is a
+  parse error for that file (see Behaviour changes).
 
 ### Renamed
 
@@ -70,6 +70,14 @@ These are breaking: the old spellings are gone, with no alias.
   configs, as the MCP server already did. The flag still forces decryption
   for any other name. A plaintext file named `.enc` now fails to decrypt.
 - **`--llm-key-file FILE`** replaces `--llm-key` (see Removed).
+- **A config file that cannot be parsed or read stops the run.** An
+  existing `.scour-secrets.yaml` (or the file `SCOUR_SECRETS_CONFIG` names)
+  or `settings.yaml` that is not valid, or that has a value of the wrong
+  type, used to be ignored with a warning, so settings such as `strict` or
+  `exclude_path` silently stopped applying. The run now exits 1 with an
+  error naming the file; `show-config` does the same. Set
+  `SCOUR_SECRETS_NO_CONFIG=1` or `SCOUR_SECRETS_NO_SETTINGS=1` to skip a
+  file while you fix it.
 
 ### Removed
 

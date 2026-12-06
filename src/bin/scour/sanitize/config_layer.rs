@@ -151,13 +151,13 @@ fn apply_project_config_layer(cli: &mut Cli, pc: SanitizeConfig, config_dir: &st
     apply_concrete_field!(cli, pc, progress_interval_ms, DEFAULT_PROGRESS_INTERVAL_MS);
 }
 
-pub(super) fn merge_settings(mut cli: Cli) -> Cli {
-    apply_settings_layer(&mut cli, load_settings());
+pub(super) fn merge_settings(mut cli: Cli) -> Result<Cli, String> {
+    apply_settings_layer(&mut cli, load_settings()?);
     if let Some(project_config_path) = find_project_config() {
-        let (pc, config_dir) = load_project_config(&project_config_path);
+        let (pc, config_dir) = load_project_config(&project_config_path)?;
         apply_project_config_layer(&mut cli, pc, &config_dir);
     }
-    cli
+    Ok(cli)
 }
 
 #[cfg(test)]

@@ -33,6 +33,8 @@ Path resolution:
 
 List fields (`app`, `allow`, `exclude_path`, `include_path`, `context_keywords`) merge **additively** across all layers. Scalar fields use last-wins replacement.
 
+A missing file is skipped. A file that exists but cannot be read or parsed (bad YAML, or a value of the wrong type) stops the run with exit code `1` and an error naming the file; set `SCOUR_SECRETS_NO_SETTINGS=1` or `SCOUR_SECRETS_NO_CONFIG=1` to skip it while you fix it.
+
 For the full `settings.yaml` key reference and an annotated example, see the [Settings file](#settings-file) section under `scour-secrets install-hook`. For `.scour-secrets.yaml`, see [Project config (`.scour-secrets.yaml`)](#project-config-sanitizeyaml). For the custom apps directory, see [`scour-secrets apps`](#sanitize-apps).
 
 ### Environment variables
