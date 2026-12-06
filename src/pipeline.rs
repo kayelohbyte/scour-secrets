@@ -30,6 +30,34 @@ use crate::processor::registry::ProcessorRegistry;
 use crate::scanner::{literal_seed_acceptable, ScanPattern, ScanStats, StreamScanner};
 use crate::store::{MappingStore, StoreSnapshot};
 
+/// Report label prefix for a literal pattern built from a profile-discovered
+/// value: the label is this prefix plus the value's category, never the value.
+/// The same prefix is used whether the literal is applied run-wide or to one
+/// file's format-preserving pass.
+pub const DISCOVERED_LABEL_PREFIX: &str = "profile-discovered:";
+
+/// Report label for structured field values replaced in place by span edits.
+/// The edit path does not track which rule fired per value, so these share
+/// one bucket.
+pub const FIELD_EDIT_LABEL: &str = "profile-field";
+
+/// Fold `count` in-place structured field edits into `stats`, so they appear
+/// in the totals and the per-label counts. Span edits are never re-matched by
+/// the scanner (the bytes are already redacted), so without this they would
+/// be invisible. No-op when `count == 0`.
+pub fn record_field_edits(stats: &mut ScanStats, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let count = count as u64;
+    stats.matches_found += count;
+    stats.replacements_applied += count;
+    *stats
+        .pattern_counts
+        .entry(FIELD_EDIT_LABEL.to_string())
+        .or_insert(0) += count;
+}
+
 /// Everything one piece of content needs to be sanitized.
 ///
 /// All fields are borrowed, so a pipeline is cheap to build per call and is
@@ -164,7 +192,7 @@ impl<'a> ContentPipeline<'a> {
                 // Label by category, never the value (labels appear in
                 // user-facing report/findings/summary output, which must
                 // contain no secrets).
-                let label = format!("field:{category}");
+                let label = format!("{DISCOVERED_LABEL_PREFIX}{category}");
                 match ScanPattern::from_literal(original.as_str(), category, label) {
                     Ok(pat) => Some(pat),
                     Err(e) => {

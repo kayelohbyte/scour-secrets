@@ -516,7 +516,10 @@ pub(crate) fn build_augmented_scanner(
         }
         // Label by category, never the value — labels surface in the report,
         // `--findings`, and the console summary, which must contain no secrets.
-        let label = format!("profile-discovered:{category}");
+        let label = format!(
+            "{}{category}",
+            scour_secrets::pipeline::DISCOVERED_LABEL_PREFIX
+        );
         match ScanPattern::from_literal(s, category, label) {
             Ok(pat) => {
                 patterns.push(pat);

@@ -179,10 +179,8 @@ impl ArchiveProcessor {
                 // the scanner below, or fails the archive when strict.
                 let pipeline = self.pipeline();
                 let pre_snapshot = self.store.snapshot();
-                let structured_base = pipeline
-                    .structured_base(&content, filename)?
-                    .map(|(bytes, _edits)| bytes);
-                if let Some(base) = structured_base {
+                let structured_base = pipeline.structured_base(&content, filename)?;
+                if let Some((base, field_edits)) = structured_base {
                     // Run the format-preserving scanner over the structured-redacted
                     // bytes to catch the same values in comments / unstructured
                     // regions. Field values discovered *for this entry* are added
@@ -198,6 +196,7 @@ impl ArchiveProcessor {
                     } else {
                         self.scanner.for_structured_pass(extra)?.scan_bytes(&base)?
                     };
+                    crate::pipeline::record_field_edits(&mut scan_stats, field_edits);
                     let output = self.apply_entropy(output, &mut scan_stats)?;
                     stats.structured_hits += 1;
                     stats.total_output_bytes += output.len() as u64;

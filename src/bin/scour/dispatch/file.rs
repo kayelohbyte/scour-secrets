@@ -31,27 +31,6 @@ fn effective_file_format_name(input: &Path, cli_format: Option<&str>) -> String 
     }
 }
 
-/// Label under which in-place structured field redactions are counted in the
-/// run summary. They cannot be attributed per-category at this layer (the span
-/// `Replacement` carries only byte offsets), so they share one honest bucket;
-/// the scanner's own matches keep their per-pattern labels.
-const FIELD_EDIT_LABEL: &str = "profile-field";
-
-/// Fold `count` in-place structured field edits into `stats` so they appear in
-/// `total_matches` and the run summary. No-op when `count == 0`.
-fn record_field_edits(stats: &mut scour_secrets::scanner::ScanStats, count: usize) {
-    if count == 0 {
-        return;
-    }
-    let count = count as u64;
-    stats.matches_found += count;
-    stats.replacements_applied += count;
-    *stats
-        .pattern_counts
-        .entry(FIELD_EDIT_LABEL.to_string())
-        .or_insert(0) += count;
-}
-
 impl FileProcessor<'_> {
     /// Process a plain (non-archive) file. Returns `true` if matches were found.
     pub(crate) fn process_plain_file(
@@ -505,7 +484,7 @@ impl FileProcessor<'_> {
             // Field values edited in place are never re-matched by the scanner
             // (the bytes are already redacted), so fold them into the stats here
             // or they would be invisible to the run summary / total.
-            record_field_edits(&mut stats, field_edits);
+            scour_secrets::pipeline::record_field_edits(&mut stats, field_edits);
             let output_bytes = apply_entropy_inplace(output_bytes, &mut stats, fp)?;
             // Normalise bytes_processed/bytes_output to the file's actual sizes.
             stats.bytes_processed = input_bytes.len() as u64;

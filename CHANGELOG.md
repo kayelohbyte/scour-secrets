@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   it when entropy detection is on. With `--strict` the run fails instead.
   A `.gz` archive entry that turns out not to be gzip now gets entropy
   detection like any other small entry.
+- **One label and one count rule for structured values.** A value a
+  profile discovered is reported as `profile-discovered:<category>`
+  everywhere; the per-file pass used to report the same value as
+  `field:<category>`. In-place field edits count once each under
+  `profile-field` for files, stdin and archive entries alike. Stdin used to
+  count discovered values by store growth, and archive entries did not
+  count field edits at all, so report totals for those inputs change.
 - **A malformed profile-matched archive entry now logs a warning** naming
   the entry (never its content) before falling back to the scanner. It used
   to fall back silently.

@@ -264,6 +264,79 @@ fn oversized_stdout_file_reports_skipped_entropy() {
 }
 
 // ---------------------------------------------------------------------------
+// Labels and counts
+// ---------------------------------------------------------------------------
+
+/// YAML with a profile field and the same value repeated in a comment.
+fn labelled_yaml() -> String {
+    format!("# rotated {CANARY} last week\npassword: {CANARY}\nhost: db\n")
+}
+
+/// `(matches, pattern_counts)` for the only file in a JSON report.
+fn report_counts(path: &std::path::Path) -> (u64, serde_json::Value) {
+    let report: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let files = report["files"].as_array().expect("files array");
+    assert_eq!(files.len(), 1, "one file expected: {report}");
+    (
+        files[0]["matches"].as_u64().unwrap(),
+        files[0]["pattern_counts"].clone(),
+    )
+}
+
+/// The same structured content is counted and labelled the same way
+/// whether it arrives as a file or on stdin: in-place field edits under
+/// `profile-field`, the repeated value under `profile-discovered:`.
+#[test]
+fn stdin_and_file_reports_count_and_label_alike() {
+    use std::io::Write as _;
+    let ws = Workspace::new();
+    ws.write("app.yaml", &labelled_yaml());
+    let file_report = ws.path("file-report.json");
+    let out = ws.run(&["app.yaml"], &["--report", file_report.to_str().unwrap()]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+
+    let stdin_report = ws.path("stdin-report.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .arg("-")
+        .arg("--format")
+        .arg("yaml")
+        .arg("--profile")
+        .arg(ws.path("profile.json"))
+        .arg("-s")
+        .arg(ws.path("secrets.json"))
+        .arg("--no-structured-handoff")
+        .arg("--report")
+        .arg(&stdin_report)
+        .env("SCOUR_SECRETS_LOG", "warn")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(labelled_yaml().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(CANARY));
+
+    let (file_matches, file_counts) = report_counts(&file_report);
+    let (stdin_matches, stdin_counts) = report_counts(&stdin_report);
+    assert_eq!(file_counts, stdin_counts, "pattern counts differ");
+    assert_eq!(file_matches, stdin_matches, "match totals differ");
+    assert_eq!(file_counts["profile-field"], 1, "{file_counts}");
+    assert_eq!(
+        file_counts["profile-discovered:custom:password"], 1,
+        "{file_counts}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Archive entries
 // ---------------------------------------------------------------------------
 
@@ -489,5 +562,23 @@ mod archive {
         )
         .unwrap();
         assert_sibling_log_redacted(&ws, "bundle.zip");
+    }
+
+    /// An archive entry is counted and labelled like the same file.
+    #[test]
+    fn archive_entry_report_counts_like_a_file() {
+        let ws = Workspace::new();
+        fs::write(
+            ws.path("bundle.tar"),
+            tar_bytes(&[("app.yaml", labelled_yaml().as_bytes())]),
+        )
+        .unwrap();
+        let report = ws.path("report.json");
+        let out = ws.run(&["bundle.tar"], &["--report", report.to_str().unwrap()]);
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
+        let (matches, counts) = report_counts(&report);
+        assert_eq!(counts["profile-field"], 1, "{counts}");
+        assert_eq!(counts["profile-discovered:custom:password"], 1, "{counts}");
+        assert_eq!(matches, 2, "{counts}");
     }
 }
