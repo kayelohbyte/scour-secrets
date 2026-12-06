@@ -121,6 +121,10 @@ These are breaking: the old spellings are gone, with no alias.
   first at the same length, then a longer `__SANITIZED_<hex>__` token.
   Values that did not clash keep exactly the replacement they had.
   `ReplacementGenerator` gains `generate_attempt`, with a default.
+  Under `--deterministic`, values under 4 bytes always get a
+  `__SANITIZED_<16 hex>__` token instead of a same-length one, so which
+  value of a clashing pair was seen first (which varies between parallel
+  runs) can no longer change the output.
 - **`--strict` and `--max-structured-size` apply inside archives.** Both
   were ignored for archive entries: a malformed entry was always sanitized
   by the fallback scanner, and entries were parsed up to the fixed 256 MiB

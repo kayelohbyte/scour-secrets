@@ -710,6 +710,27 @@ mod tests {
     }
 
     #[test]
+    fn deterministic_short_values_do_not_depend_on_insertion_order() {
+        // One-character values all clash at the same length; under `-d`
+        // their replacements must not depend on which one the store saw
+        // first (parallel runs see them in varying order).
+        let values: Vec<String> = (0x21u8..0x7f).map(|b| (b as char).to_string()).collect();
+        let forward = hmac_store(None);
+        let reverse = hmac_store(None);
+        let a: Vec<_> = values
+            .iter()
+            .map(|v| forward.get_or_insert(&Category::Phone, v).unwrap())
+            .collect();
+        let mut b: Vec<_> = values
+            .iter()
+            .rev()
+            .map(|v| reverse.get_or_insert(&Category::Phone, v).unwrap())
+            .collect();
+        b.reverse();
+        assert_eq!(a, b);
+    }
+
+    #[test]
     fn different_categories_different_outputs() {
         let store = hmac_store(None);
         let s1 = store.get_or_insert(&Category::Email, "test").unwrap();

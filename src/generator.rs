@@ -81,11 +81,29 @@ fn format_attempt(
     if attempt <= SAME_LENGTH_ATTEMPTS {
         format_replacement(category, hash, original, policy)
     } else {
-        let hex = hex_bytes(hash);
-        let token = std::str::from_utf8(&hex[..16]).expect("hex is ASCII");
-        format!("__SANITIZED_{token}__")
+        wide_token(hash)
     }
 }
+
+/// The 64-bit `__SANITIZED_<16 hex>__` token for `hash`.
+fn wide_token(hash: &[u8; 32]) -> String {
+    let hex = hex_bytes(hash);
+    let token = std::str::from_utf8(&hex[..16]).expect("hex is ASCII");
+    format!("__SANITIZED_{token}__")
+}
+
+/// Values shorter than this many bytes get a `__SANITIZED_<16 hex>__` token
+/// from [`HmacGenerator`] instead of a same-length one.
+///
+/// A short value has too few same-length replacements (ten for a one-digit
+/// number) for two of them not to clash, and the
+/// [`MappingStore`](crate::store::MappingStore) resolves a clash by giving
+/// whichever value it sees second another candidate. Under parallel
+/// processing that order varies between runs, so deterministic output
+/// would too. A token derived from the value alone has 64 bits and needs no
+/// resolution, so deterministic output for these values never depends on
+/// processing order.
+pub const DETERMINISTIC_MIN_SAME_LENGTH: usize = 4;
 
 /// Controls whether a replacement preserves the original's byte length or draws
 /// a fresh, category-appropriate length independent of it.
@@ -194,8 +212,16 @@ impl ReplacementGenerator for HmacGenerator {
         self.generate_attempt(category, original, 0)
     }
 
+    /// As for the other built-in generators, except that under
+    /// [`LengthPolicy::Preserve`] a value shorter than
+    /// [`DETERMINISTIC_MIN_SAME_LENGTH`] bytes always gets a wide token,
+    /// so its replacement depends on nothing but the key and the value.
     fn generate_attempt(&self, category: &Category, original: &str, attempt: u32) -> String {
         let hash = self.derive(category, original, attempt);
+        // Randomized lengths are drawn from bands wide enough not to clash.
+        if self.policy == LengthPolicy::Preserve && original.len() < DETERMINISTIC_MIN_SAME_LENGTH {
+            return wide_token(&hash);
+        }
         format_attempt(category, &hash, original, self.policy, attempt)
     }
 }
