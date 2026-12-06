@@ -546,10 +546,10 @@ impl FileTypeProfile {
     /// signals.
     ///
     /// Parsing such content lets the key-name check run on it and makes a
-    /// parse failure visible to strict mode. The structured pass turns off
-    /// the scanner's key-value patterns (`password=…`, `api_key=…`), which
-    /// would otherwise rewrite keys, so these profiles carry the same keys as
-    /// field rules with the same minimum lengths:
+    /// parse failure visible to strict mode. They also replace whole the
+    /// fields the scanner's key-value patterns (`password=…`, `api_key=…`)
+    /// key on, which those patterns, stopping at a space or quote, may only
+    /// partly cover:
     ///
     /// - keys ending in `password`, `passwd` or `pwd`, values of 6 bytes or
     ///   more, category `custom:password`;

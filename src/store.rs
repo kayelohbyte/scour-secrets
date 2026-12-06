@@ -581,6 +581,14 @@ impl MappingStore {
         )
     }
 
+    /// Whether `value` is a replacement this store has handed out, in any
+    /// category. The scanner uses this to leave a key-value match alone
+    /// when the structured pass has already replaced its value.
+    #[must_use]
+    pub fn is_replacement(&self, value: &str) -> bool {
+        self.taken.iter().any(|set| set.value().contains(value))
+    }
+
     /// Look up an existing forward mapping without creating one.
     #[must_use]
     pub fn forward_lookup(&self, category: &Category, original: &str) -> Option<CompactString> {

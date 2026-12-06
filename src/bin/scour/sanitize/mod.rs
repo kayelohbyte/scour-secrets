@@ -535,8 +535,7 @@ pub(crate) fn run_sanitize(
         ..base_fp
     };
 
-    // Phase 1b — output pass for structured files. Uses the base scanner (so
-    // `for_structured_pass` can strip structure-corrupting patterns) with
+    // Phase 1b — output pass for structured files. Uses the base scanner with
     // `full_store_pass`, building each file's format-preserving scanner from the
     // now fully-populated store (including stdin's values). Sequential, in
     // command-line order, to keep first-writer-wins deterministic for any

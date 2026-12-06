@@ -102,7 +102,7 @@ fn sanitize_tar_entry_name(name: &str) -> String {
 
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Append one entry to a tar builder, preserving names longer than the
 /// 100-byte ustar header field.
@@ -320,10 +320,6 @@ pub struct ArchiveProcessor {
     /// are buffered (bounded by [`STRUCTURED_ENTRY_SIZE`](crate::processor::limits::STRUCTURED_ENTRY_SIZE)); over-cap entries
     /// fall back to streaming without entropy detection.
     entropy_configs: Vec<EntropyConfig>,
-    /// Lazily-built format-preserving scanner for structured entries: the
-    /// scanner with structure-corrupting key/value patterns stripped. Built
-    /// once on first use and reused across entries (and threads).
-    structured_scanner: OnceLock<Arc<StreamScanner>>,
     /// Fail the archive on a structured-processing error instead of warning
     /// and falling back to the plain scanner. Default: false.
     strict: bool,

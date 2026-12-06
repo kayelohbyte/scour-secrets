@@ -89,16 +89,19 @@ fn high_entropy_password_field_is_replaced() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Low-entropy value on a password field is NOT replaced
+// 2. Low-entropy value on a secret field is NOT replaced
 // ---------------------------------------------------------------------------
 
 #[test]
-fn low_entropy_password_field_is_not_replaced() {
+fn low_entropy_secret_field_is_not_replaced() {
     let dir = tempdir().unwrap();
     let profile = write_json_profile(&dir, "profile.json");
     let output = dir.path().join("config-sanitized.json");
 
-    // "disabled" has entropy ~2.5 bits/char — below both thresholds.
+    // "disabled" has entropy ~2.5 bits/char — below both thresholds. The key
+    // is `secret`, which only the field-name signal covers: the scanner's
+    // `password=` pattern would redact a `password` value of 6+ bytes
+    // regardless of entropy, inside a parsed file as in plain text.
     let result = run_with_stdin(
         &[
             "-",
@@ -110,7 +113,7 @@ fn low_entropy_password_field_is_not_replaced() {
             "-o",
             output.to_str().unwrap(),
         ],
-        br#"{"password":"disabled"}"#,
+        br#"{"secret":"disabled"}"#,
     );
 
     assert!(result.status.success(), "expected exit 0");

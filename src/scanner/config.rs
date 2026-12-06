@@ -56,12 +56,11 @@ pub(super) const OVERLONG_MARKER: &[u8] = b"__SANITIZED_OVERLONG__";
 /// Pattern label reported via `on_match` for an over-long redaction.
 pub(super) const OVERLONG_LABEL: &str = "overlong-redacted";
 
-/// Label suffix that marks patterns as key-value-only.
+/// Label suffix that marks key-value patterns (`password: …`).
 ///
-/// Patterns whose label ends with this suffix are excluded from the streaming
-/// scanner pass (`for_structured_pass`) because the key-value processor
-/// resolves their values structurally and the scanner would produce spurious
-/// duplicate replacements on the surrounding syntax.
+/// A match of such a pattern whose value is already a replacement the store
+/// handed out (the structured pass replaced the field) is skipped, so one
+/// secret never gets two tokens.
 pub const KV_LABEL_SUFFIX: &str = "_kv";
 
 /// Minimum length for a structured-field-discovered value to be reused as a

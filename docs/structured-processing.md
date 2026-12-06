@@ -69,9 +69,9 @@ JSON, YAML, TOML and env files (`.json`, `.yaml`, `.yml`, `.toml`, `.env`, `.env
 - **Key-name check.** A value under a key such as `password`, `secret`, `token`, `api_key` or `credential` is replaced when its Shannon entropy reaches the key's threshold (3.0 bits/char for strong keywords, 3.5 for ambiguous ones). Turn this off with `--no-field-signal`.
 - **Strict mode.** With `--strict`, a file that does not parse stops the run (exit 1, nothing written), just as a profile-matched file does. Without `--strict` it warns and is scanned as text.
 
-The streaming scanner's `password=…` and `api_key=…` patterns stand down inside a parsed file, because they would rewrite the key. Parsing keeps the same coverage as field rules: keys ending in `password`, `passwd` or `pwd` with values of 6 bytes or more, and keys ending in `api_key`, `client_secret`, `secret_access_key` and the other credential names with values of 16 bytes or more.
+The streaming scanner still runs over the parsed file, including its `password=…` and `api_key=…` patterns, so secrets inside other values (connection strings, command lines) and in comments are caught as in plain text. Fields under keys ending in `password`, `passwd` or `pwd` (values of 6 bytes or more) and `api_key`, `client_secret`, `secret_access_key` and the other credential names (16 bytes or more) are also replaced whole, even when they contain spaces.
 
-Values found this way apply to their own file only. They are not discovered run-wide and never written back to the secrets file; that needs a profile. A configured or app-bundle profile that matches a file always takes precedence. `--force-text` skips parsing altogether. Other formats (XML, CSV, INI, `.conf`) are parsed only when a profile matches them.
+Values found this way apply to their own file only: they are not discovered run-wide. Only a run with a configured profile writes values back to the secrets file, and that write-back saves every value the run mapped, these included. A configured or app-bundle profile that matches a file always takes precedence. `--force-text` skips parsing altogether. Other formats (XML, CSV, INI, `.conf`) are parsed only when a profile matches them.
 
 ---
 

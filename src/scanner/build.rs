@@ -4,8 +4,7 @@
 
 use super::{
     compile_err, ScanConfig, ScanPattern, SecretsLoadResult, StreamScanner, DEFAULT_MAX_PATTERNS,
-    KV_LABEL_SUFFIX, MAX_LITERAL_PATTERNS, REGEX_DFA_SIZE_LIMIT, REGEX_SET_SIZE_CAP,
-    REGEX_SIZE_LIMIT,
+    MAX_LITERAL_PATTERNS, REGEX_DFA_SIZE_LIMIT, REGEX_SET_SIZE_CAP, REGEX_SIZE_LIMIT,
 };
 use crate::category::Category;
 use crate::error::{Result, SanitizeError};
@@ -189,26 +188,21 @@ impl StreamScanner {
         Self::new(patterns, Arc::clone(&self.store), self.config.clone())
     }
 
-    /// Build a scanner suitable for format-preserving structured-file passes.
+    /// Build a scanner suitable for format-preserving structured-file passes:
+    /// every base pattern plus `extra` (the profile-discovered literals).
     ///
-    /// Patterns whose labels end with `"_kv"` are excluded from the base set.
-    /// Those patterns match both a key name and its value (e.g. `password: s3cr3t`)
-    /// as a single unit; in a structured pass the key must survive untouched so
-    /// only the discovered field-value literals are safe to replace.
-    ///
-    /// `extra` (the profile-discovered literals) are always included.
+    /// Key-value patterns (label ending in `"_kv"`, e.g. `password: s3cr3t`)
+    /// stay in: they replace only their value capture, so keys survive, and
+    /// they still catch secrets embedded in other values and in comments. A
+    /// match whose value the structured pass already replaced is skipped
+    /// (see [`MappingStore::is_replacement`](crate::store::MappingStore::is_replacement)).
     ///
     /// # Errors
     ///
     /// Returns [`SanitizeError`] if Aho-Corasick or RegexSet construction fails
     /// or the combined pattern counts exceed the default regex/literal limits.
     pub fn for_structured_pass(&self, extra: Vec<ScanPattern>) -> Result<Self> {
-        let mut patterns: Vec<ScanPattern> = self
-            .patterns
-            .iter()
-            .filter(|p| !p.label.ends_with(KV_LABEL_SUFFIX))
-            .cloned()
-            .collect();
+        let mut patterns: Vec<ScanPattern> = self.patterns.clone();
         patterns.extend(extra);
         Self::new(patterns, Arc::clone(&self.store), self.config.clone())
     }

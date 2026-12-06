@@ -140,10 +140,19 @@ These are breaking: the old spellings are gone, with no alias.
   `token`, `secret`, `api_key` and the like is replaced, as the docs
   said. Before, the check only ran on profile-matched files, and
   `{"token": "<random 40 chars>"}` passed through untouched. The
-  `password=`/`api_key=` scanner patterns keep their coverage as field
-  rules. Values found this way stay local to their file: no run-wide
-  discovery, no write-back. `--no-field-signal` turns the check off;
-  `--force-text` skips parsing.
+  `password=`/`api_key=` scanner patterns still run over the parsed file
+  (inside other values and in comments too), and fields under those key
+  names are replaced whole. Values found this way are not discovered
+  run-wide. `--no-field-signal` turns the check off; `--force-text` skips
+  parsing.
+- **`password=`/`api_key=` patterns run inside profile-matched files.** The
+  structured pass used to turn them off to avoid replacing a value twice,
+  so a secret inside another value (`"cmd": "mysql --password=…"`), a
+  connection string or a comment shipped verbatim, and `--fail-on-match`
+  missed it. They now stay on; a match whose value the structured pass
+  already replaced is skipped, so each secret keeps one token. A
+  `password` field of 6+ bytes is now replaced whatever its entropy, as in
+  plain text. Library: `MappingStore::is_replacement`.
 - **`--strict` stops on JSON/YAML/TOML/env that does not parse**, with or
   without a profile (exit 1, nothing written). It used to scan such a file
   as text and exit 0 unless a profile matched it.

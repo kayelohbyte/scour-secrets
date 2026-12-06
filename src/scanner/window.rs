@@ -4,6 +4,7 @@
 use super::{
     count_newlines, first_participating_group, hex_run_continues, word_bounded,
     word_bounded_hostname, MatchLocation, RawMatch, ScanScratch, ScanStats, StreamScanner,
+    KV_LABEL_SUFFIX,
 };
 use crate::category::Category;
 use crate::entropy::shannon_entropy;
@@ -107,6 +108,17 @@ impl StreamScanner {
                     && hex_run_continues(window, full.start(), full.end())
                 {
                     continue;
+                }
+                // A key-value match (`password: …`) whose value the
+                // structured pass already replaced: replacing the
+                // replacement would give one secret two tokens.
+                if self.patterns[pattern_idx].label.ends_with(KV_LABEL_SUFFIX) {
+                    let (s, e) = capture.unwrap_or((full.start(), full.end()));
+                    if std::str::from_utf8(&window[s..e])
+                        .is_ok_and(|v| self.store.is_replacement(v))
+                    {
+                        continue;
+                    }
                 }
                 scratch.all_matches.push(RawMatch {
                     start: full.start(),

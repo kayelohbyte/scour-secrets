@@ -9,7 +9,7 @@
 //!    supports them, otherwise by taking the processor's own redacted output.
 //!    Either way the store learns every replaced value.
 //! 2. **Format-preserving scan** ([`ContentPipeline::format_preserving_scanner`]):
-//!    the base scanner, minus structure-corrupting patterns, plus every value
+//!    the base scanner plus every value
 //!    the structured pass mapped, runs over the structured result so the
 //!    same values are caught in comments and unstructured regions. Only this
 //!    content's own values are added, never whatever else the shared store
@@ -222,9 +222,8 @@ impl<'a> ContentPipeline<'a> {
         }
     }
 
-    /// The scanner for structured content: the base scanner without
-    /// structure-corrupting patterns, plus a literal pattern for every
-    /// acceptable value in `mapped`.
+    /// The scanner for structured content: the base scanner plus a literal
+    /// pattern for every acceptable value in `mapped`.
     ///
     /// # Errors
     ///

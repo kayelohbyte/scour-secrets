@@ -217,11 +217,10 @@ impl ArchiveProcessor {
                     // (library usage without a pre-discovery pass). Only this
                     // entry's own values: entries run in parallel, and values
                     // other entries add meanwhile must not change this output.
-                    // With none to add, a cached scanner is reused to avoid
-                    // rebuilding the automaton per entry.
+                    // With none to add, the archive's own scanner is used as is.
                     let extra = pipeline.discovered_literals(&mapped);
                     let (output, mut scan_stats) = if extra.is_empty() {
-                        self.structured_pass_scanner()?.scan_bytes(&base)?
+                        self.scanner.scan_bytes(&base)?
                     } else {
                         self.scanner.for_structured_pass(extra)?.scan_bytes(&base)?
                     };

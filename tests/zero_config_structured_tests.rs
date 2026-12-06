@@ -222,6 +222,67 @@ fn a_file_that_does_not_parse_is_still_scanned_as_text() {
     assert!(!stderr(&o).contains(V1), "warning must not echo values");
 }
 
+/// `password=…` and `api_key=…` inside other values and in comments: the
+/// key-value patterns must keep catching them in a parsed file, which they
+/// did when the file was scanned as text.
+#[test]
+fn key_value_secrets_inside_values_and_comments_are_redacted() {
+    let h = Home::new();
+    let json = r#"{"conn":"Server=db;User=sa;Password=Hunter2Hunter2;","cmd":"mysql --password=Pa55wordZZ9 -h x","note":"api_key=AbCdEfGhIjKlMnOpQrSt12"}"#;
+    let out = sanitized(&h.stdin("json", json, &[]));
+    assert_redacted(
+        &out,
+        &["Hunter2Hunter2", "Pa55wordZZ9", "AbCdEfGhIjKlMnOpQrSt12"],
+        &["Password=", "--password=", "api_key="],
+    );
+    serde_json::from_str::<serde_json::Value>(&out).expect("output is still JSON");
+
+    let yaml = "# admin password: CommentPw123\ndsn: \"pg://h/db?user=u&password=DsnPw98765\"\nargs: \"--client_secret=ClientSecretValue123456\"\n";
+    let out = sanitized(&h.stdin("yaml", yaml, &[]));
+    assert_redacted(
+        &out,
+        &["CommentPw123", "DsnPw98765", "ClientSecretValue123456"],
+        &["# admin password:", "dsn:", "args:"],
+    );
+
+    let env = "JAVA_OPTS=\"-Dpassword=JavaOptsPw1 -Xmx1g\"\n";
+    let out = sanitized(&h.stdin("env", env, &[]));
+    assert_redacted(&out, &["JavaOptsPw1"], &["JAVA_OPTS=", "-Xmx1g"]);
+}
+
+/// A field value the structured pass replaced is not replaced again by the
+/// key-value pattern that also matches it: one secret, one token.
+#[test]
+fn a_replaced_field_value_is_not_replaced_twice() {
+    let h = Home::new();
+    let out = sanitized(&h.stdin(
+        "json",
+        r#"{"db_password":"Hunter2Hunter2","note":"password=Hunter2Hunter2"}"#,
+        &[],
+    ));
+    let v: serde_json::Value = serde_json::from_str(&out).expect("output is JSON");
+    let field = v["db_password"].as_str().unwrap();
+    assert_ne!(field, "Hunter2Hunter2");
+    assert_eq!(
+        v["note"].as_str().unwrap(),
+        format!("password={field}"),
+        "both occurrences share one token: {out}"
+    );
+}
+
+#[test]
+fn dry_run_fails_on_an_embedded_password_in_a_parsed_file() {
+    let h = Home::new();
+    h.write("db.json", r#"{"cmd": "mysql --password=Pa55wordZZ9 -h x"}"#);
+    let out = h
+        .cmd()
+        .arg(h.path("db.json"))
+        .args(["--dry-run", "--fail-on-match"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+}
+
 // ---------------------------------------------------------------------------
 // --strict without a profile
 // ---------------------------------------------------------------------------
@@ -344,6 +405,31 @@ mod archive {
                 text.contains("token") || text.contains("TOKEN"),
                 "{name}: {text}"
             );
+        }
+    }
+
+    #[test]
+    fn archive_entries_keep_key_value_coverage_inside_values_and_comments() {
+        let h = Home::new();
+        fs::write(
+            h.path("bundle.tar"),
+            tar_bytes(&[
+                ("conf/db.yaml", "# admin password: CommentPw123\nhost: db\n"),
+                (
+                    "conf/app.json",
+                    r#"{"cmd":"mysql --password=Pa55wordZZ9 -h x"}"#,
+                ),
+            ]),
+        )
+        .unwrap();
+        let out = h.file("bundle.tar", &[]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let entries = h.out_entries();
+        let tar = fs::read(h.path("out").join(&entries[0])).unwrap();
+        let entries = tar_entries(&tar);
+        assert_eq!(entries.len(), 2);
+        for (_, text) in &entries {
+            assert_redacted(text, &["CommentPw123", "Pa55wordZZ9"], &["password"]);
         }
     }
 
