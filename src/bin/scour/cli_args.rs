@@ -207,6 +207,16 @@ pub(crate) struct Cli {
     )]
     pub(crate) output: Option<PathBuf>,
 
+    /// Rewrite each input file with its sanitized version (each write is
+    /// atomic and keeps the file's mode). Directories are rewritten file by
+    /// file. Not with --output, --dry-run or stdin.
+    #[arg(
+        help_heading = "Input and output",
+        long,
+        conflicts_with_all = ["output", "dry_run"]
+    )]
+    pub(crate) in_place: bool,
+
     /// Force input format for stdin and for inputs that aren't otherwise
     /// typeable (e.g. an extensionless file). Required when reading structured
     /// data from stdin. A file whose own extension already maps to a structured
@@ -573,6 +583,7 @@ impl Default for Cli {
             command: None,
             input: vec![],
             output: None,
+            in_place: false,
             secrets_file: None,
             profile: None,
             password: false,

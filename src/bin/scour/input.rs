@@ -377,7 +377,8 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
         return Err("stdin marker '-' can be specified at most once".into());
     }
 
-    let has_piped_stdin = explicit_stdin_count == 0 && stdin_is_pipe();
+    // --in-place never reads stdin, even when it is a pipe (git hooks).
+    let has_piped_stdin = explicit_stdin_count == 0 && !cli.in_place && stdin_is_pipe();
 
     if cli.input.is_empty() {
         return Ok(vec![InputTarget::Stdin {
@@ -468,7 +469,7 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
     let mut used_outputs = HashSet::new();
     let mut units = Vec::new();
 
-    let output_dir: Option<PathBuf> = if multi_input {
+    let output_dir: Option<PathBuf> = if multi_input && !cli.in_place {
         if let Some(path) = &cli.output {
             if path.exists() && !path.is_dir() {
                 return Err(format!(
@@ -490,7 +491,9 @@ pub(crate) fn plan_input_targets(cli: &Cli) -> Result<Vec<InputTarget>, String> 
     };
 
     for ei in expanded {
-        let planned_out = if let Some(ref root) = ei.dir_root {
+        let planned_out = if cli.in_place {
+            ei.path.clone()
+        } else if let Some(ref root) = ei.dir_root {
             let rel = ei.path.strip_prefix(root).unwrap_or(&ei.path);
             if let Some(out_root) = &cli.output {
                 let dest = out_root.join(rel);
@@ -686,6 +689,9 @@ pub(crate) fn validate_args(cli: &Cli) -> Result<(), String> {
     let explicit_stdin_count = cli.input.iter().filter(|p| p.as_os_str() == "-").count();
     if explicit_stdin_count > 1 {
         return Err("stdin marker '-' can be specified at most once".into());
+    }
+    if cli.in_place && has_stdin_input(cli) {
+        return Err("--in-place rewrites input files; it cannot read stdin".into());
     }
 
     for input in file_inputs(cli) {

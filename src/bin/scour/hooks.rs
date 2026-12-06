@@ -135,6 +135,29 @@ pub(crate) fn build_hook_flags(args: &InstallHookArgs) -> String {
     flags.join(" ")
 }
 
+/// The scan step shared by the scan hooks: run a dry-run scan over the
+/// NUL-delimited list in `$_tmp/files` and set `EXIT`.
+///
+/// `xargs` rewrites a child's exit status (2 becomes 1 on BSD, 123 on GNU),
+/// so "secrets found" cannot be read from its status. A wrapper shell
+/// records it as the marker file `$_tmp/found` instead; any other non-zero
+/// status is a failure. The flags stay outside the wrapper's script, so
+/// their shell quoting is unchanged.
+fn scan_invocation(flags: &str, indent: &str) -> String {
+    [
+        "# shellcheck disable=SC2016,SC2086".to_string(),
+        "SCOUR_SECRETS_FOUND=\"$_tmp/found\" xargs -0 sh -c \\".to_string(),
+        "  '\"$@\"; rc=$?; if [ \"$rc\" -eq 2 ]; then : > \"$SCOUR_SECRETS_FOUND\"; exit 0; fi; exit \"$rc\"' \\"
+            .to_string(),
+        format!("  scour-hook scour-secrets --dry-run --fail-on-match {flags} < \"$_tmp/files\""),
+        "EXIT=$?".to_string(),
+    ]
+    .iter()
+    .map(|l| format!("{indent}{l}"))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
 /// Build the complete POSIX sh hook script for pre-commit scan mode.
 pub(crate) fn hook_script_pre_commit_scan(flags: &str) -> String {
     format!(
@@ -162,23 +185,28 @@ if [ -n "$_ver" ] && [ "$(printf '%s\n' "$_req" "$_ver" | sort -V | head -1)" !=
   exit 1
 fi
 
-# shellcheck disable=SC2086
-printf '%s\n' "$STAGED" | tr '\n' '\0' | xargs -0 \
-  scour-secrets --dry-run --fail-on-match {flags}
+_tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/scour-secrets-hook.XXXXXX") || exit 1
+trap 'rm -rf "$_tmp"' EXIT
+git diff --cached --name-only -z --diff-filter=ACM > "$_tmp/files"
 
-EXIT=$?
-if [ "$EXIT" -eq 2 ]; then
+{run_scan}
+
+if [ -e "$_tmp/found" ]; then
   printf '\nscour-secrets: secrets detected in staged files — commit blocked.\n' >&2
   printf '  Sanitize the file(s), then re-stage and commit.\n' >&2
   printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git commit ...\n' >&2
   exit 1
 fi
-[ "$EXIT" -ne 0 ] && printf 'scour-secrets: unexpected exit code %d\n' "$EXIT" >&2
+if [ "$EXIT" -ne 0 ]; then
+  printf 'scour-secrets: scan failed (exit %d) — commit blocked.\n' "$EXIT" >&2
+  printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git commit ...\n' >&2
+  exit 1
+fi
 exit 0
 "#,
         marker = HOOK_MARKER,
         min_version = HOOK_MIN_VERSION,
-        flags = flags,
+        run_scan = scan_invocation(flags, ""),
     )
 }
 
@@ -210,9 +238,13 @@ if [ -n "$_ver" ] && [ "$(printf '%s\n' "$_req" "$_ver" | sort -V | head -1)" !=
   exit 1
 fi
 
+_tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/scour-secrets-hook.XXXXXX") || exit 1
+trap 'rm -rf "$_tmp"' EXIT
+git diff --cached --name-only -z --diff-filter=ACM > "$_tmp/files"
+
+# Rewrite each staged file with its sanitized version, then re-stage it.
 # shellcheck disable=SC2086
-printf '%s\n' "$STAGED" | tr '\n' '\0' | xargs -0 \
-  scour-secrets --output . {flags}
+xargs -0 scour-secrets --in-place {flags} < "$_tmp/files"
 
 EXIT=$?
 if [ "$EXIT" -ne 0 ]; then
@@ -220,7 +252,7 @@ if [ "$EXIT" -ne 0 ]; then
   exit 1
 fi
 
-printf '%s\n' "$STAGED" | tr '\n' '\0' | xargs -0 git add
+xargs -0 git add -- < "$_tmp/files" || exit 1
 exit 0
 "#,
         marker = HOOK_MARKER,
@@ -253,41 +285,47 @@ if [ -n "$_ver" ] && [ "$(printf '%s\n' "$_req" "$_ver" | sort -V | head -1)" !=
   exit 1
 fi
 
+_tmp=$(mktemp -d "${{TMPDIR:-/tmp}}/scour-secrets-hook.XXXXXX") || exit 1
+trap 'rm -rf "$_tmp"' EXIT
+
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
   # Skip branch deletions.
   [ "$local_sha" = "0000000000000000000000000000000000000000" ] && continue
 
   if [ "$remote_sha" = "0000000000000000000000000000000000000000" ]; then
-    FILES=$(git diff-tree --no-commit-id -r --name-only "$local_sha" 2>/dev/null)
+    # New remote branch: every file touched by a commit no remote has yet.
+    FILES=$(git -c core.quotePath=false log --name-only --format= "$local_sha" --not --remotes 2>/dev/null | sort -u)
   else
-    FILES=$(git diff --name-only "$remote_sha" "$local_sha" 2>/dev/null)
+    FILES=$(git -c core.quotePath=false diff --name-only "$remote_sha" "$local_sha" 2>/dev/null)
   fi
 
   [ -z "$FILES" ] && continue
 
-  # Build a NUL-delimited list of files that exist on disk.
-  EXISTING=$(printf '%s\n' "$FILES" | while IFS= read -r f; do
-    [ -f "$f" ] && printf '%s\0' "$f"
-  done)
-  [ -z "$EXISTING" ] && continue
+  # NUL-delimited list of the files that exist on disk. It goes through a
+  # file: a shell variable cannot hold NUL bytes.
+  printf '%s\n' "$FILES" | while IFS= read -r f; do
+    if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+  done > "$_tmp/files"
+  [ -s "$_tmp/files" ] || continue
 
-  # shellcheck disable=SC2086
-  printf '%s' "$EXISTING" | xargs -0 \
-    scour-secrets --dry-run --fail-on-match {flags}
+{run_scan}
 
-  EXIT=$?
-  if [ "$EXIT" -eq 2 ]; then
+  if [ -e "$_tmp/found" ]; then
     printf '\nscour-secrets: secrets detected — push blocked.\n' >&2
     printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git push ...\n' >&2
     exit 1
   fi
-  [ "$EXIT" -ne 0 ] && printf 'scour-secrets: unexpected exit code %d\n' "$EXIT" >&2
+  if [ "$EXIT" -ne 0 ]; then
+    printf 'scour-secrets: scan failed (exit %d) — push blocked.\n' "$EXIT" >&2
+    printf '  Skip once with:  SCOUR_SECRETS_SKIP=1 git push ...\n' >&2
+    exit 1
+  fi
 done
 exit 0
 "#,
         marker = HOOK_MARKER,
         min_version = HOOK_MIN_VERSION,
-        flags = flags,
+        run_scan = scan_invocation(flags, "  "),
     )
 }
 

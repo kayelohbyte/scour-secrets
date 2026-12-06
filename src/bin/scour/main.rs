@@ -989,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn hook_script_pre_commit_sanitize_uses_output_dot() {
+    fn hook_script_pre_commit_sanitize_rewrites_in_place() {
         let args = InstallHookArgs {
             hook: HookType::PreCommit,
             mode: HookMode::Sanitize,
@@ -1002,7 +1002,7 @@ mod tests {
         };
         let script = build_hook_script(&args);
         assert!(
-            script.contains("--output ."),
+            script.contains("--in-place") && !script.contains("--output"),
             "sanitize mode must write output in place"
         );
         assert!(

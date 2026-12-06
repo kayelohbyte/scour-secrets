@@ -49,6 +49,7 @@ pub(crate) fn run_scan(args: &ScanArgs) -> Result<(), (String, i32)> {
         command: None,
         input: args.input.clone(),
         output: None,
+        in_place: false,
         secrets_file: args.secrets_file.clone(),
         profile: args.profile.clone(),
         password: args.password,

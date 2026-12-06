@@ -87,11 +87,20 @@ impl AtomicFileWriter {
             .open(&tmp_path)?;
 
         // Restrict permissions before any data is written so the file is
-        // never world-readable, even briefly.
+        // never world-readable, even briefly. Replacing an existing file
+        // keeps its mode, so an in-place rewrite neither drops an executable
+        // bit nor widens a 0600 file to the umask default.
         #[cfg(unix)]
-        if private {
+        {
             use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            if private {
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            } else if let Ok(meta) = fs::metadata(&dest_path) {
+                if meta.is_file() {
+                    let mode = meta.permissions().mode() & 0o7777;
+                    file.set_permissions(fs::Permissions::from_mode(mode))?;
+                }
+            }
         }
 
         Ok(Self {
@@ -272,6 +281,22 @@ mod tests {
         // Temp file should not exist.
         let tmp = dir.path().join("output.txt.tmp");
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn atomic_write_keeps_the_mode_of_a_replaced_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [0o755, 0o600] {
+            let dest = dir.path().join(format!("f{mode:o}"));
+            fs::write(&dest, b"old").unwrap();
+            fs::set_permissions(&dest, fs::Permissions::from_mode(mode)).unwrap();
+            atomic_write(&dest, b"new").unwrap();
+            assert_eq!(fs::read(&dest).unwrap(), b"new");
+            let got = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(got, mode);
+        }
     }
 
     #[test]

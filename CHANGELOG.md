@@ -97,6 +97,23 @@ These are breaking: the old spellings are gone, with no alias.
 
 ### Fixed
 
+- **The git hooks block commits and pushes with secrets again.** The scan
+  hooks passed files through `xargs`, which turns the "secrets found" exit
+  code 2 into 1 (macOS) or 123 (GNU); the hook only blocked on 2, so every
+  commit went through. This was broken since 0.9.0. A scan that fails now
+  blocks too, instead of printing "unexpected exit code" and letting the
+  commit through. The pre-push hook also lost its file list (a shell
+  variable cannot hold NUL bytes) and, for a new branch, only looked at the
+  tip commit; it now scans every file touched by commits no remote has.
+  Re-run `scour-secrets install-hook` (with the same options) to update an
+  installed hook.
+- **The sanitize-mode hook commits sanitized files.** It ran with
+  `--output .`, which writes `*-sanitized` copies at the repo root, and
+  then re-staged the untouched originals. It now uses `--in-place`.
+- **Rewriting an existing file keeps its permissions.** Atomic writes
+  created the replacement with the umask default, so an in-place rewrite
+  dropped an executable bit and could widen a 0600 file.
+
 - **Short field values no longer leak through env, ini, key_value, log and
   command_output profiles.** These processors have no span edits, and their
   redacted output was thrown away in favour of a rescan of the original
@@ -165,6 +182,9 @@ These are breaking: the old spellings are gone, with no alias.
 
 ### Added
 
+- **`--in-place`** rewrites each input file with its sanitized version
+  (atomically, keeping the file's mode). It cannot be combined with
+  `--output`, `--dry-run` or stdin.
 - **`scan` accepts `--quiet`, `-f/--format`, `--no-baseline`,
   `--include-binary` and `--force-text`**, with the default mode's
   meanings. They used to be fixed off.
