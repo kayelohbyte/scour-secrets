@@ -311,6 +311,37 @@ fn rescanned_structured_output_still_parses() {
     assert_redacted(&out, &["rootpasswd12", "Pw12345"], &["password = \"", "}"]);
 }
 
+/// In plain text a password that ends in `}`, `]` or `\` is replaced
+/// whole: only structure opened before the key is kept out of the value.
+#[test]
+fn plain_text_passwords_ending_in_brackets_or_backslash_are_replaced_whole() {
+    let h = Home::new();
+    let input = "password=Hunter2pw}\npasswd=Hunter3pw]\npwd=P@ssw0rd\\\npassword=xq}\\}\\}\\\n";
+    let out = sanitized(&h.stdin("text", input, &[]));
+    for line in out.lines() {
+        let value = line.split_once('=').unwrap().1;
+        assert!(
+            !value.ends_with(['}', ']', '\\']),
+            "tail of the password survived: {out}"
+        );
+    }
+    assert_redacted(&out, &["Hunter2pw", "Hunter3pw", "P@ssw0rd", "xq}"], &[]);
+}
+
+/// A token detector does not replace a value the structured pass already
+/// replaced, even under another category: one secret, one token.
+#[test]
+fn a_token_detector_skips_a_replaced_field_value() {
+    let h = Home::new();
+    let toml_in = "password = \"rootpasswd12\"\n";
+    let out = sanitized(&h.stdin("toml", toml_in, &["--report", "-"]));
+    assert!(out.contains("\"profile-field\": 1"), "report: {out}");
+    assert!(
+        !out.contains("hashicorp_tf_password"),
+        "the gitleaks rule re-replaced the field token: {out}"
+    );
+}
+
 #[test]
 fn dry_run_fails_on_an_embedded_password_in_a_parsed_file() {
     let h = Home::new();

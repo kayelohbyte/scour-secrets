@@ -166,13 +166,12 @@ These are breaking: the old spellings are gone, with no alias.
 - **Replacements keep the file parseable.** A detector whose match
   includes the value's quotes (`password = "…"`, the gitleaks
   `hashicorp-tf-password` rule) now replaces what is inside them, so TOML
-  keeps a quoted string. A `password=`/`api_key=` value no longer takes a
-  trailing `}` or `]` (`{password=…}`, YAML flow collections) or the `\`
-  of an escaped quote (`"run \"password=…\""` in JSON) with it; a brace
-  the value opened itself (`${db.password}`) stays part of it. If a
-  password really ends in an unopened `}` or `]`, that last character is
-  left as it is. An auth-token detector skips a value the structured pass
-  already replaced, as the key-value patterns do.
+  keeps a quoted string. A `password=` value no longer takes the closing
+  `}` or `]` of structure opened before its key on the same line
+  (`{password=…}`, YAML flow collections), nor the `\` of an escaped quote
+  (`"run \"password=…\""` in JSON); a password that really ends in one of
+  those bytes is still replaced whole. An auth-token detector skips a
+  value the structured pass already replaced, as the key-value patterns do.
 - **`--strict` stops on JSON/YAML/TOML/env that does not parse**, with or
   without a profile (exit 1, nothing written). It used to scan such a file
   as text and exit 0 unless a profile matched it.

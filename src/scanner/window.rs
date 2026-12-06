@@ -404,13 +404,13 @@ impl StreamScanner {
     ///
     /// What is inside a quoted capture is replaced, not the quotes:
     /// `password = "s3cr3t"` must stay a quoted TOML/YAML string. A
-    /// key-value value loses trailing structure (see [`kv_value_len`]).
-    /// A key-value or token match whose value an earlier pass (the
-    /// structured pass) already replaced is dropped: replacing the
-    /// replacement would give one secret two tokens. That check is limited
-    /// to token-shaped values, whose replacements are long random strings
-    /// no real value collides with (a short IP-shaped replacement could
-    /// equal a real address elsewhere).
+    /// key-value value loses trailing structure (see [`kv_value_end`]).
+    /// A key-value or auth-token match whose value is already a
+    /// replacement this store produced (in any category: the structured
+    /// pass may have used another one) is dropped, since replacing the
+    /// replacement would give one secret two tokens. Other categories are
+    /// not checked: their short format-preserving replacements (an IP
+    /// address) could equal a real value elsewhere in the input.
     fn replacement_span(
         &self,
         pattern_idx: usize,
@@ -422,10 +422,7 @@ impl StreamScanner {
         let (s, mut e) = capture.map_or(full, |span| unquote_span(window, span));
         let is_kv = pattern.label.ends_with(KV_LABEL_SUFFIX);
         if is_kv {
-            e = s + kv_value_len(&window[s..e]);
-            if e == s {
-                return None;
-            }
+            e = kv_value_end(window, s, e);
         }
         if (is_kv || pattern.category == Category::AuthToken)
             && std::str::from_utf8(&window[s..e]).is_ok_and(|v| self.store.is_replacement(v))
@@ -449,66 +446,92 @@ fn unquote_span(window: &[u8], (start, end): (usize, usize)) -> (usize, usize) {
     (start, end)
 }
 
-/// Whether `value` ends in a `}` or `]` it did not open itself.
-fn unbalanced_close(value: &[u8]) -> bool {
-    let (open, close) = match value.last() {
-        Some(b'}') => (b'{', b'}'),
-        Some(b']') => (b'[', b']'),
-        _ => return false,
-    };
-    let depth = value.iter().fold(0isize, |d, &c| {
-        d + isize::from(c == close) - isize::from(c == open)
-    });
-    depth > 0
+/// Net count of `open` minus `close` bytes in `bytes`.
+fn depth(bytes: &[u8], open: u8, close: u8) -> isize {
+    bytes.iter().fold(0isize, |d, &c| {
+        d + isize::from(c == open) - isize::from(c == close)
+    })
 }
 
-/// Length of a key-value match's value once trailing structure is dropped:
-/// a closing `}`/`]` the value did not open (`{password=s3cr3t}`, a YAML
-/// flow collection; `${VAR}` keeps its brace) and an
-/// unpaired trailing backslash, which escapes the quote that ends the
-/// surrounding string (`"…password=s3cr3t\"…"` in JSON). Replacing those
-/// would corrupt the file the value sits in. Paired backslashes (`\\`)
-/// are an escaped backslash inside the value and stay.
-fn kv_value_len(value: &[u8]) -> usize {
-    let mut end = value.len();
-    loop {
-        while end > 0 && unbalanced_close(&value[..end]) {
-            end -= 1;
+/// End of a key-value match's value `window[start..end]` once trailing
+/// structure that belongs to the surrounding text is dropped:
+///
+/// - a closing `}`/`]` that the value did not open itself, when an opener
+///   for it sits earlier on the same line (`{password=s3cr3t}`, a YAML
+///   flow collection). `${VAR}` keeps its brace, and a plain-text password
+///   that really ends in `}` is replaced whole;
+/// - an unpaired trailing backslash right before a quote: it escapes the
+///   quote that ends the surrounding string (`"…password=s3cr3t\"…"` in
+///   JSON). Elsewhere a trailing backslash is part of the password.
+///
+/// Replacing those would corrupt the file the value sits in. Never returns
+/// `start`: a value made only of such bytes is replaced whole.
+fn kv_value_end(window: &[u8], start: usize, end: usize) -> usize {
+    let line_start = window[..start]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let prefix = &window[line_start..start];
+    let mut open_braces = depth(prefix, b'{', b'}');
+    let mut open_brackets = depth(prefix, b'[', b']');
+    let mut e = end;
+    while e > start + 1 {
+        let value = &window[start..e];
+        let last = value[value.len() - 1];
+        let closes_outer = match last {
+            b'}' if open_braces > 0 && depth(value, b'{', b'}') < 0 => {
+                open_braces -= 1;
+                true
+            }
+            b']' if open_brackets > 0 && depth(value, b'[', b']') < 0 => {
+                open_brackets -= 1;
+                true
+            }
+            b'\\' => {
+                let run = value.iter().rev().take_while(|&&b| b == b'\\').count();
+                run % 2 == 1 && matches!(window.get(e), Some(b'"' | b'\''))
+            }
+            _ => false,
+        };
+        if !closes_outer {
+            break;
         }
-        let backslashes = value[..end]
-            .iter()
-            .rev()
-            .take_while(|&&b| b == b'\\')
-            .count();
-        if backslashes % 2 == 1 {
-            end -= 1;
-            continue;
-        }
-        return end;
+        e -= 1;
     }
+    e
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{kv_value_len, unquote_span};
+    use super::{kv_value_end, unquote_span};
+
+    /// The replaced part of the value that starts right after `=`.
+    fn value(line: &str) -> &str {
+        let start = line.find('=').unwrap() + 1;
+        let end = line[start..]
+            .find(['"', ' ', '\n'])
+            .map_or(line.len(), |i| start + i);
+        &line[start..kv_value_end(line.as_bytes(), start, end)]
+    }
 
     #[test]
-    fn kv_values_drop_trailing_structure_only() {
-        fn len(v: &str) -> &str {
-            &v[..kv_value_len(v.as_bytes())]
-        }
-        assert_eq!(len("s3cr3t"), "s3cr3t");
-        assert_eq!(len("s3cr3t}"), "s3cr3t");
-        assert_eq!(len("s3cr3t]}"), "s3cr3t");
-        assert_eq!(len(r"s3cr3t\"), "s3cr3t");
-        assert_eq!(len(r"s3cr3t}\"), "s3cr3t");
-        assert_eq!(len(r"s3cr3t\\"), r"s3cr3t\\");
-        assert_eq!(len(r"s3\cr3t"), r"s3\cr3t");
-        assert_eq!(len("s3}cr3t"), "s3}cr3t");
-        assert_eq!(len("}]"), "");
-        assert_eq!(len("${db.password}"), "${db.password}");
-        assert_eq!(len("${db.password}}"), "${db.password}");
-        assert_eq!(len("a[0]]"), "a[0]");
+    fn kv_values_drop_only_structure_of_the_surrounding_text() {
+        // Structure opened before the key is left alone.
+        assert_eq!(value("{password=s3cr3t}"), "s3cr3t");
+        assert_eq!(value("[{password=s3cr3t}]"), "s3cr3t");
+        assert_eq!(value(r#""run \"password=s3cr3t\"""#), "s3cr3t");
+        // A password that really ends in these bytes is replaced whole.
+        assert_eq!(value("password=s3cr3t}"), "s3cr3t}");
+        assert_eq!(value("password=s3cr3t]"), "s3cr3t]");
+        assert_eq!(value(r"password=s3cr3t\"), r"s3cr3t\");
+        assert_eq!(value(r"password=x}\}\}\"), r"x}\}\}\");
+        assert_eq!(value("{password=}}}}"), "}}}");
+        // Escaped backslashes and the value's own brackets stay.
+        assert_eq!(value(r#""password=s3cr3t\\""#), r"s3cr3t\\");
+        assert_eq!(value("{password=${db.password}}"), "${db.password}");
+        assert_eq!(value("{password=a[0]}"), "a[0]");
+        // An opener on an earlier line does not count.
+        assert_eq!(value("{\npassword=s3cr3t}"), "s3cr3t}");
     }
 
     #[test]
