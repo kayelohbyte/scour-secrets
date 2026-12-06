@@ -211,7 +211,7 @@ fn invalid_config_overlap_ge_chunk() {
 fn empty_input() {
     let scanner = test_scanner(vec![email_pattern()]);
     let (output, stats) = scanner.scan_bytes(b"").unwrap();
-    assert!(output.is_empty());
+    assert_eq!(output.len(), 0);
     assert_eq!(stats.matches_found, 0);
     assert_eq!(stats.bytes_processed, 0);
 }
@@ -645,7 +645,7 @@ fn scan_bytes_with_progress_preserves_output_and_stats() {
         progress_stats.replacements_applied,
         baseline_stats.replacements_applied
     );
-    assert!(!updates.is_empty());
+    assert_ne!(updates.len(), 0);
     assert_eq!(updates.last().unwrap().bytes_processed, input.len() as u64);
     assert_eq!(
         updates.last().unwrap().total_bytes,

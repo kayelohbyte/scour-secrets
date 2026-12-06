@@ -428,7 +428,7 @@ mod archive {
                 let mut e = ar.by_index(i).unwrap();
                 let mut s = String::new();
                 e.read_to_string(&mut s).unwrap();
-                (e.name().to_string(), s)
+                (e.name().unwrap().to_string(), s)
             })
             .collect()
     }

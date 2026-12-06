@@ -187,7 +187,7 @@ fn collect_bytes(name: &str, data: &[u8], sink: &mut Vec<u8>) {
         if let Ok(mut z) = zip::ZipArchive::new(Cursor::new(data)) {
             for i in 0..z.len() {
                 let mut f = z.by_index(i).unwrap();
-                let entry = f.name().to_string();
+                let entry = f.name().unwrap().to_string();
                 let mut v = Vec::new();
                 f.read_to_end(&mut v).unwrap();
                 collect_bytes(&entry, &v, sink);

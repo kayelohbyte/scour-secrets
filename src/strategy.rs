@@ -234,11 +234,8 @@ impl ReplacementGenerator for StrategyGenerator {
 #[inline]
 fn xorshift64_seed(entropy: &[u8; 32]) -> u64 {
     let mut state = 0u64;
-    for chunk in entropy.chunks_exact(8) {
-        let arr: [u8; 8] = chunk
-            .try_into()
-            .expect("chunks_exact(8) yields 8-byte slices");
-        state = state.wrapping_add(u64::from_le_bytes(arr));
+    for chunk in entropy.as_chunks::<8>().0 {
+        state = state.wrapping_add(u64::from_le_bytes(*chunk));
     }
     if state == 0 {
         state = 0xDEAD_BEEF_CAFE_BABE;

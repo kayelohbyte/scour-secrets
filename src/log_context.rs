@@ -497,7 +497,7 @@ mod tests {
             .with_keywords(["error"])
             .with_context_lines(5);
         let result = extract_context(&log, &config);
-        assert!(result.matches[0].before.is_empty());
+        assert_eq!(result.matches[0].before.len(), 0);
         assert_eq!(result.matches[0].after.len(), 2);
     }
 
@@ -509,7 +509,7 @@ mod tests {
             .with_context_lines(5);
         let result = extract_context(&log, &config);
         assert_eq!(result.matches[0].before.len(), 2);
-        assert!(result.matches[0].after.is_empty());
+        assert_eq!(result.matches[0].after.len(), 0);
     }
 
     #[test]
@@ -519,8 +519,8 @@ mod tests {
             .with_keywords(["error"])
             .with_context_lines(0);
         let result = extract_context(&log, &config);
-        assert!(result.matches[0].before.is_empty());
-        assert!(result.matches[0].after.is_empty());
+        assert_eq!(result.matches[0].before.len(), 0);
+        assert_eq!(result.matches[0].after.len(), 0);
     }
 
     // ---- multiple matches ----
@@ -624,8 +624,8 @@ mod tests {
         let result = extract_context("ERROR only line", &LogContextConfig::new());
         assert_eq!(result.total_lines, 1);
         assert_eq!(result.match_count, 1);
-        assert!(result.matches[0].before.is_empty());
-        assert!(result.matches[0].after.is_empty());
+        assert_eq!(result.matches[0].before.len(), 0);
+        assert_eq!(result.matches[0].after.len(), 0);
     }
 
     #[test]
@@ -720,7 +720,7 @@ mod tests {
         let result = extract_context_reader(r, &config).unwrap();
         assert_eq!(result.match_count, 1);
         // Only 0 lines after the match before EOF.
-        assert!(result.matches[0].after.is_empty());
+        assert_eq!(result.matches[0].after.len(), 0);
     }
 
     #[test]

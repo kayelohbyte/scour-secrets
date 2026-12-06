@@ -126,7 +126,9 @@ pub(crate) fn sh_quote(s: &str) -> String {
 /// configured options.  Values are shell-quoted so paths with spaces work.
 /// A relative secrets path resolves against the repository root (`$_root`
 /// in the script), where git runs hooks; the scan hooks run from a temporary
-/// tree, so a bare relative path would not resolve there.
+/// tree, so a bare relative path would not resolve there. A path that starts
+/// at a root (`/home/me/s.yaml`) is kept as is: the hook runs under `sh`,
+/// where that is absolute even on Windows, where Rust treats it as relative.
 pub(crate) fn build_hook_flags(args: &InstallHookArgs) -> String {
     let mut flags: Vec<String> = Vec::new();
     if !args.app.is_empty() {
@@ -134,7 +136,7 @@ pub(crate) fn build_hook_flags(args: &InstallHookArgs) -> String {
     }
     if let Some(ref s) = args.secrets_file {
         let quoted = sh_quote(&s.to_string_lossy());
-        if s.is_absolute() {
+        if s.is_absolute() || s.has_root() {
             flags.push(format!("-s {quoted}"));
         } else {
             flags.push(format!("-s \"$_root\"/{quoted}"));
