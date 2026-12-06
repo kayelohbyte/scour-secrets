@@ -230,6 +230,15 @@ impl FileProcessor<'_> {
         let fp = self;
         let mut had_matches = false;
 
+        // The streaming processor never holds the whole file, so entropy
+        // detection cannot run over it.
+        fp.pipeline()
+            .entropy_skipped(
+                &input.display().to_string(),
+                "structured file over --max-structured-size is processed by streaming",
+            )
+            .map_err(|e| e.to_string())?;
+
         let store_snapshot = if fp.full_store_pass {
             scour_secrets::store::StoreSnapshot::start()
         } else {
@@ -713,6 +722,14 @@ impl FileProcessor<'_> {
                         .map_err(|e| format!("failed to write to stdout: {e}"))?;
                 }
             } else {
+                if entropy_active {
+                    fp.pipeline()
+                        .entropy_skipped(
+                            &input.display().to_string(),
+                            "file too large to buffer for stdout; use -o/--output",
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
                 if cli.extract_context {
                     warn!(
                         file = %input.display(),

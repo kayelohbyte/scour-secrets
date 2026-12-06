@@ -3,7 +3,7 @@
 use super::*;
 use crate::category::Category;
 use crate::generator::HmacGenerator;
-use crate::processor::limits::MAX_ARCHIVE_DEPTH;
+use crate::processor::limits::{MAX_ARCHIVE_DEPTH, STRUCTURED_ENTRY_SIZE};
 use crate::processor::profile::{FieldRule, FileTypeProfile};
 use crate::processor::registry::ProcessorRegistry;
 use crate::scanner::{ScanConfig, ScanPattern};
@@ -142,6 +142,69 @@ fn entropy_configs_apply_to_archive_entries() {
     );
     let entry_stats = &stats.file_scan_stats["run/shared-secret.txt"];
     assert_eq!(entry_stats.pattern_counts["high_entropy_token"], 1);
+}
+
+/// Entropy only runs over buffered entries. An entry streamed instead
+/// (`hint`: size unknown, or over the in-memory cap) must not skip entropy
+/// silently: strict fails naming the entry, non-strict still sanitizes.
+fn entropy_skip_is_reported(hint: Option<u64>) {
+    let entropy = || {
+        vec![crate::EntropyConfig {
+            min_length: 40,
+            charset: crate::EntropyCharset::Base64,
+            ..Default::default()
+        }]
+    };
+    let data: &[u8] = b"contact alice@corp.com\n";
+
+    let strict = make_archive_processor()
+        .with_entropy_configs(entropy())
+        .with_strict(true);
+    let mut out = Vec::new();
+    let mut stats = ArchiveStats::default();
+    let err = strict
+        .sanitize_entry(
+            "logs/app.log",
+            &mut &data[..],
+            &mut out,
+            &mut stats,
+            hint,
+            0,
+        )
+        .expect_err("strict must fail when entropy cannot run");
+    assert!(
+        matches!(&err, SanitizeError::EntropySkipped { name, .. } if name == "logs/app.log"),
+        "unexpected error: {err}"
+    );
+
+    let lenient = make_archive_processor().with_entropy_configs(entropy());
+    let mut out = Vec::new();
+    let mut stats = ArchiveStats::default();
+    lenient
+        .sanitize_entry(
+            "logs/app.log",
+            &mut &data[..],
+            &mut out,
+            &mut stats,
+            hint,
+            0,
+        )
+        .unwrap();
+    let text = String::from_utf8_lossy(&out);
+    assert!(
+        !text.contains("alice@corp.com"),
+        "pattern pass still runs: {text}"
+    );
+}
+
+#[test]
+fn entropy_skip_is_reported_for_hintless_entries() {
+    entropy_skip_is_reported(None);
+}
+
+#[test]
+fn entropy_skip_is_reported_for_over_cap_entries() {
+    entropy_skip_is_reported(Some(STRUCTURED_ENTRY_SIZE + 1));
 }
 
 // -- Tar tests ----------------------------------------------------------

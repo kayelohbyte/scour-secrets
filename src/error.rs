@@ -71,6 +71,17 @@ pub enum SanitizeError {
 
     #[error("archive error: {0}")]
     ArchiveError(String),
+
+    /// Entropy detection is configured but cannot run over some content
+    /// (for example, content too large to buffer). Raised only in strict
+    /// mode; otherwise the skip is logged as a warning.
+    #[error("entropy detection cannot run on {name}: {reason}")]
+    EntropySkipped {
+        /// The file or entry name.
+        name: String,
+        /// Why the content could not be buffered for entropy detection.
+        reason: String,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, SanitizeError>;

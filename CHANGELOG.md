@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   multi-document YAML entries) are now redacted in every other file of the
   run. Output for such runs, including `--deterministic` output, differs
   from earlier versions wherever these values now get redacted.
+- **Entropy detection is never skipped silently.** Content that cannot be
+  buffered (a structured file over `--max-structured-size` handled by a
+  streaming processor, a file over 256 MiB written to stdout, an archive
+  entry of unknown size or over the 256 MiB cap) now logs a warning naming
+  it when entropy detection is on. With `--strict` the run fails instead.
+  A `.gz` archive entry that turns out not to be gzip now gets entropy
+  detection like any other small entry.
 - **A malformed profile-matched archive entry now logs a warning** naming
   the entry (never its content) before falling back to the scanner. It used
   to fall back silently.

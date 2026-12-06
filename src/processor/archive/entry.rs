@@ -260,6 +260,12 @@ impl ArchiveProcessor {
         writer: &mut dyn Write,
         stats: &mut ArchiveStats,
     ) -> Result<()> {
+        // Entropy needs the whole entry in memory; every caller reaches this
+        // only for entries it could not buffer (size unknown or over the cap).
+        self.pipeline().entropy_skipped(
+            filename,
+            "entry size unknown or over the in-memory cap, streamed without buffering",
+        )?;
         let mut counting_r = CountingReader::new(reader);
         let mut counting_w = CountingWriter::new(writer);
         let scan_stats = self.scanner.scan_reader(&mut counting_r, &mut counting_w)?;
@@ -327,6 +333,16 @@ impl ArchiveProcessor {
             None
         };
         let Some(decoded) = decoded else {
+            // Not gzip after all: sanitize the raw bytes like any other entry.
+            // They are already in memory, so entropy can still run.
+            if !self.entropy_configs.is_empty() {
+                return self.scan_buffered_with_entropy(
+                    filename,
+                    &mut &compressed[..],
+                    writer,
+                    stats,
+                );
+            }
             return self.scan_streaming(filename, &mut &compressed[..], writer, stats);
         };
 

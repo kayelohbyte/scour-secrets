@@ -191,6 +191,79 @@ fn oversized_structured_file_uses_discovered_values() {
 }
 
 // ---------------------------------------------------------------------------
+// Entropy coverage
+// ---------------------------------------------------------------------------
+
+const JSONL_PROFILE: &str = r#"[{"processor":"jsonl","extensions":[".jsonl"],"fields":[{"pattern":"password","category":"custom:password"}]}]"#;
+
+/// A structured file over `--max-structured-size` goes through the streaming
+/// processor, which cannot run entropy detection. That must be reported.
+#[test]
+fn streaming_structured_file_reports_skipped_entropy() {
+    let ws = Workspace::new();
+    ws.write("profile.json", JSONL_PROFILE);
+    let line = "{\"password\":\"hunter2-value\",\"note\":\"plain\"}\n";
+    ws.write("events.jsonl", &line.repeat(10));
+    let args = ["--max-structured-size", "16", "--entropy-threshold", "4.5"];
+
+    let out = ws.run(&["events.jsonl"], &args);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("entropy detection skipped") && err.contains("events.jsonl"),
+        "warning expected: {err}"
+    );
+
+    let ws = Workspace::new();
+    ws.write("profile.json", JSONL_PROFILE);
+    ws.write("events.jsonl", &line.repeat(10));
+    let mut strict_args = args.to_vec();
+    strict_args.push("--strict");
+    let out = ws.run(&["events.jsonl"], &strict_args);
+    assert!(!out.status.success(), "strict run must fail");
+    assert!(
+        stderr(&out).contains("entropy detection cannot run on"),
+        "stderr: {}",
+        stderr(&out)
+    );
+    assert!(ws.out_dir_entries().is_empty(), "no output on failure");
+}
+
+/// A plain file too large to buffer for stdout output streams without
+/// entropy detection, which must be reported. Writes a 257 MiB file and
+/// takes ~15 s in a debug build, so it is opt-in:
+/// `cargo test --test pipeline_consistency_tests -- --ignored`.
+#[test]
+#[ignore = "writes a 257 MiB file"]
+fn oversized_stdout_file_reports_skipped_entropy() {
+    use std::io::Write as _;
+    let ws = Workspace::new();
+    let path = ws.path("big.log");
+    let mut f = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+    let line = b"2026-12-05 INFO request ok path=/api/v1/items status=200\n";
+    let mut written = 0u64;
+    while written <= 257 * 1024 * 1024 {
+        f.write_all(line).unwrap();
+        written += line.len() as u64;
+    }
+    drop(f);
+    let out = Command::new(env!("CARGO_BIN_EXE_scour-secrets"))
+        .arg(&path)
+        .args(["-o", "-", "--entropy-threshold", "4.5", "--strict"])
+        .env("SCOUR_SECRETS_LOG", "warn")
+        .env("SCOUR_SECRETS_NO_SETTINGS", "1")
+        .stdout(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "strict run must fail");
+    assert!(
+        stderr(&out).contains("entropy detection cannot run on"),
+        "stderr: {}",
+        stderr(&out)
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Archive entries
 // ---------------------------------------------------------------------------
 

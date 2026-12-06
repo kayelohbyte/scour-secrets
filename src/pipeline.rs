@@ -24,7 +24,7 @@ use std::sync::Arc;
 use tracing::warn;
 
 use crate::entropy::{entropy_scan_bytes, merge_entropy_counts, EntropyConfig};
-use crate::error::Result;
+use crate::error::{Result, SanitizeError};
 use crate::processor::profile::FileTypeProfile;
 use crate::processor::registry::ProcessorRegistry;
 use crate::scanner::{literal_seed_acceptable, ScanPattern, ScanStats, StreamScanner};
@@ -185,6 +185,28 @@ impl<'a> ContentPipeline<'a> {
     /// Store failures. Fail-closed: on error no output is returned.
     pub fn entropy(&self, bytes: &[u8]) -> Result<(Vec<u8>, HashMap<String, u64>)> {
         entropy_scan_bytes(bytes, self.entropy_configs, self.store)
+    }
+
+    /// Report that the entropy step cannot run over `name` (it is streamed,
+    /// not buffered). Does nothing when no entropy config is set; otherwise
+    /// logs a warning, or fails under [`strict`](Self::strict). Every
+    /// front end calls this instead of skipping entropy silently.
+    ///
+    /// # Errors
+    ///
+    /// [`SanitizeError::EntropySkipped`] with [`strict`](Self::strict).
+    pub fn entropy_skipped(&self, name: &str, reason: &str) -> Result<()> {
+        if self.entropy_configs.is_empty() {
+            return Ok(());
+        }
+        if self.strict {
+            return Err(SanitizeError::EntropySkipped {
+                name: name.to_string(),
+                reason: reason.to_string(),
+            });
+        }
+        warn!(file = %name, reason, "entropy detection skipped");
+        Ok(())
     }
 
     /// [`entropy`](Self::entropy) with the counts merged into `stats`. Does
